@@ -11344,7 +11344,7 @@
                         const noMatch = !sch;
 
                         return `
-                        <div class="stop-item bg-white border ${noMatch ? 'border-amber-300' : 'border-[#E0E5F2]'} p-4 rounded-xl flex items-center gap-4 hover:border-indigo-500 hover:shadow-md transition-all group" data-name="${s.name}">
+                        <div class="stop-item bg-white border ${noMatch ? 'border-amber-300' : 'border-[#E0E5F2]'} p-4 rounded-xl flex items-center gap-4 hover:border-indigo-500 hover:shadow-md transition-all group" data-name="${s.name}" data-bu="${escapeHtmlWeekly(s.businessUnit || '')}">
                             <div class="drag-handle cursor-grab active:cursor-grabbing w-8 h-10 rounded-lg bg-[#F8FAFF] flex items-center justify-center text-[#A3AED0] hover:bg-indigo-100 hover:text-indigo-600 transition-all" title="Arrastrá para reordenar">
                                 <i data-lucide="grip-vertical" class="w-4 h-4"></i>
                             </div>
@@ -11363,6 +11363,21 @@
                                 <div class="text-[9px] text-[#A3AED0] uppercase font-black tracking-widest mt-1">
                                     ${labelText}
                                 </div>
+                                ${isControl ? '' : (() => {
+                                    // Unidad de esta parada cuando no es la de la ruta (el CPII 6
+                                    // de Lomas dentro del R22 de SAE BROWN va como SAE LOMAS)
+                                    const propia = String(s.businessUnit || '').toUpperCase();
+                                    const deLaRuta = currentlyEditingRoute.businessUnit || 'sin unidad';
+                                    const lista = [...new Set([...(getBusinessUnitsCatalog() || []).map(u => String(u).toUpperCase()), ...(propia ? [propia] : [])])].sort();
+                                    return `<label class="mt-1.5 inline-flex items-center gap-1.5" onclick="event.stopPropagation()">
+                                        <span class="text-[9px] font-black uppercase tracking-widest text-[#A3AED0]">Unidad</span>
+                                        <select onchange="cambiarUnidadParadaRuta(${idx}, this.value)" title="Unidad de negocio de esta parada"
+                                                class="text-[10px] font-bold rounded-lg px-2 py-1 outline-none border ${propia ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-[#F4F7FE] border-transparent text-[#1B2559]'}">
+                                            <option value="">De la ruta (${escapeHtmlWeekly(deLaRuta)})</option>
+                                            ${lista.map(u => `<option value="${escapeHtmlWeekly(u)}" ${u === propia ? 'selected' : ''}>${escapeHtmlWeekly(u)}</option>`).join('')}
+                                        </select>
+                                    </label>`;
+                                })()}
                             </div>
                             <div class="flex items-center gap-1 opacity-50 group-hover:opacity-100 transition-all">
                                 ${gmaps ? `<a href="${gmaps}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Abrir en Google Maps" class="w-9 h-9 rounded-lg bg-white border border-[#E0E5F2] hover:border-indigo-500 hover:text-indigo-600 flex items-center justify-center text-[#A3AED0] transition-all">
@@ -11388,13 +11403,21 @@
                     const stopElements = document.querySelectorAll('#sortable-stops .stop-item');
                     currentlyEditingRoute.stops = Array.from(stopElements).map((el, idx) => ({
                         name: el.getAttribute('data-name'),
-                        sequence: idx + 1
+                        sequence: idx + 1,
+                        businessUnit: el.getAttribute('data-bu') || null
                     }));
                     renderRouteStopsEditor();
                 }
             });
 
             lucide.createIcons();
+        }
+
+        /** La unidad propia de una parada de la ruta. Se guarda con "Guardar". */
+        function cambiarUnidadParadaRuta(idx, valor) {
+            if (!currentlyEditingRoute || !currentlyEditingRoute.stops[idx]) return;
+            currentlyEditingRoute.stops[idx].businessUnit = String(valor || '').trim().toUpperCase() || null;
+            renderRouteStopsEditor();
         }
 
         async function saveCurrentRouteTemplate() {
@@ -11407,15 +11430,18 @@
             // si no, usar el estado en memoria (tras add/remove sin re-render).
             const stopElements = document.querySelectorAll('#sortable-stops .stop-item');
             let newStops;
+            // La unidad propia de cada parada viaja con ella ('' = la de la ruta)
             if (stopElements.length > 0) {
                 newStops = Array.from(stopElements).map((el, idx) => ({
                     name: el.getAttribute('data-name'),
-                    sequence: idx + 1
+                    sequence: idx + 1,
+                    businessUnit: el.getAttribute('data-bu') || ''
                 }));
             } else {
                 newStops = (currentlyEditingRoute.stops || []).map((s, idx) => ({
                     name: s.name,
-                    sequence: idx + 1
+                    sequence: idx + 1,
+                    businessUnit: s.businessUnit || ''
                 }));
             }
 

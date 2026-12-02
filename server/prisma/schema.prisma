@@ -363,6 +363,9 @@ model RouteStopTemplate {
   routeTemplateId String
   name            String
   sequence        Int
+  /// Unidad de negocio de ESTA parada cuando no es la de la ruta (ej. el CPII 6
+  /// de Lomas dentro del R22 de SAE BROWN va como SAE LOMAS). null = la de la ruta.
+  businessUnit    String?
   routeTemplate   RouteTemplate @relation(fields: [routeTemplateId], references: [id], onDelete: Cascade)
 
   @@index([routeTemplateId])

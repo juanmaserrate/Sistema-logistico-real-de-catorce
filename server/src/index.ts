@@ -7776,13 +7776,18 @@ app.post('/api/admin/crear-viajes-faltantes', async (req: any, res: any) => {
                 if (yaEsta.has(`${reparto}|${dia}`)) continue;
                 const sam = plantillaSam(reparto, DIAS_SAM[diaDeLaSemana(dia)]);
                 const rutas = [base, ...(sam ? [sam] : [])];
-                const unidades = [...new Set(rutas.map((t: any) => String(t.businessUnit || '').trim()).filter(Boolean))];
+                // La parada con unidad propia en la ruta (el CPII 6 de Lomas en
+                // el R22) va con esa unidad, y el viaje la suma.
+                const unidades = [...new Set([
+                    ...rutas.map((t: any) => String(t.businessUnit || '').trim()),
+                    ...rutas.flatMap((t: any) => (t.stops || []).map((st: any) => String(st.businessUnit || '').trim().toUpperCase()))
+                ].filter(Boolean))];
                 const paradas: any[] = [];
                 const sinCliente: string[] = [];
                 for (const t of rutas) {
                     for (const st of (t.stops || [])) {
                         const c = porCliente.get(normClientNameForMatch(st.name));
-                        if (c) paradas.push({ clientId: c.id, nombre: c.name, ruta: t.name });
+                        if (c) paradas.push({ clientId: c.id, nombre: c.name, ruta: String(st.businessUnit || '').trim().toUpperCase() || t.name, propia: !!String(st.businessUnit || '').trim() });
                         else sinCliente.push(`${t.name}: ${st.name}`);
                     }
                 }
@@ -7828,7 +7833,10 @@ app.post('/api/admin/crear-viajes-faltantes', async (req: any, res: any) => {
                         vehicleType: c.vehicleType || null, vehicle: c.vehicle || null,
                         isRefrigerated: c.isRefrigerated ?? null, vuelta: c.vuelta ?? null,
                         priority: c.priority || '1',
-                        status: 'PENDING'
+                        status: 'PENDING',
+                        // Con una parada de otra unidad las horas por unidad salen del
+                        // horario de cada parada, no de los tramos (ver Trip.unidadesAMano)
+                        ...(p._paradas.some((st: any) => st.propia) ? { unidadesAMano: true } : {})
                     } as any
                 });
                 const chofer = c.assignedMobileUser ? await findDriverUser(String(c.assignedMobileUser)) : null;
@@ -16046,7 +16054,18 @@ const cambiarUnidadesDeParadas = async (req: any, res: any) => {
             .map((c: any) => ({ stopId: Number(c?.stopId), unidad: c?.unidad == null ? null : String(c.unidad).trim().slice(0, 80) || null }))
             .filter((c: any) => Number.isFinite(c.stopId));
         if (!cambios.length) return res.status(400).json({ error: 'No mandaste ningún cambio' });
+        const r = await reasignarUnidadesDelViaje(req, tripId, cambios);
+        return res.status(r.status).json(r.body);
+    } catch (e: any) {
+        console.error('PATCH unidades-de-paradas:', e);
+        res.status(500).json({ error: e?.message || 'Error' });
+    }
+};
 
+/** Le cambia la unidad a paradas de un viaje (ver cambiarUnidadesDeParadas).
+ *  Devuelve { status, body } para poder usarla tambien sin pedido HTTP. */
+async function reasignarUnidadesDelViaje(req: any, tripId: number, cambios: Array<{ stopId: number; unidad: string | null }>): Promise<{ status: number; body: any }> {
+    {
         const trip = await prisma.trip.findUnique({
             where: { id: tripId },
             select: {
@@ -16062,17 +16081,17 @@ const cambiarUnidadesDeParadas = async (req: any, res: any) => {
                 }
             }
         });
-        if (!trip) return res.status(404).json({ error: 'Viaje no encontrado' });
+        if (!trip) return { status: 404, body: { error: 'Viaje no encontrado' } };
         const paradas = (trip.linkedRoute?.stops || []) as any[];
         const ajenas = cambios.filter((c: any) => !paradas.some((s) => s.id === c.stopId));
-        if (ajenas.length) return res.status(400).json({ error: 'Hay paradas que no son de este viaje', stopIds: ajenas.map((c: any) => c.stopId) });
+        if (ajenas.length) return { status: 400, body: { error: 'Hay paradas que no son de este viaje', stopIds: ajenas.map((c: any) => c.stopId) } };
 
         const mapaU = await unidadesPorRutaCacheado();
         const r = reasignarUnidades(trip.businessUnit, paradas, cambios, mapaU);
         const nuevoBU = r.unidadesDelViaje.join(', ');
         const cambiaViaje = nuevoBU !== unidadesDeTexto(trip.businessUnit).join(', ');
         if (!r.rutas.size && !cambiaViaje) {
-            return res.json({ ok: true, cambiadas: 0, businessUnit: trip.businessUnit });
+            return { status: 200, body: { ok: true, cambiadas: 0, businessUnit: trip.businessUnit } };
         }
 
         await prisma.$transaction([
@@ -16092,12 +16111,90 @@ const cambiarUnidadesDeParadas = async (req: any, res: any) => {
                 paradas: [...r.rutas.entries()].map(([id, ruta]) => ({ id, parada: nombre(id), unidad: ruta }))
             });
         io.emit('trip:updated', { tripId, hint: 'unidades_de_paradas' });
-        res.json({ ok: true, cambiadas: r.rutas.size, businessUnit: nuevoBU });
+        return { status: 200, body: { ok: true, cambiadas: r.rutas.size, businessUnit: nuevoBU } };
+    }
+}
+
+/** Las paradas de un viaje que la ruta predefinida dice que son de OTRA unidad
+ *  (RouteStopTemplate.businessUnit): el CPII 6 de Lomas dentro del R22 de SAE
+ *  BROWN es SAE LOMAS. Solo mira las paradas que todavia dicen la ruta (o nada,
+ *  en un viaje de una sola ruta): si el operador ya le puso una unidad a mano,
+ *  no se la cambia. Con aplicar=false solo dice que cambiaria. */
+async function aplicarUnidadesDeLaPlantilla(req: any, tripId: number, aplicar = true): Promise<{ cambios: any[]; resultado?: any }> {
+    const plantillas = await (prisma as any).routeTemplate.findMany({
+        where: { stops: { some: { businessUnit: { not: null } } } },
+        select: { name: true, stops: { where: { businessUnit: { not: null } }, select: { name: true, businessUnit: true } } }
+    });
+    if (!plantillas.length) return { cambios: [] };
+    const N = (s: any) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+    const porRuta = new Map<string, Map<string, string>>();
+    for (const t of plantillas) {
+        const m = new Map<string, string>();
+        for (const s of t.stops) m.set(normClientNameForMatch(s.name), String(s.businessUnit).trim().toUpperCase());
+        porRuta.set(N(t.name), m);
+    }
+    const trip: any = await prisma.trip.findUnique({
+        where: { id: tripId },
+        select: { reparto: true, rutas: true, linkedRoute: { select: { stops: { select: { id: true, ruta: true, isReturnToBase: true, client: { select: { name: true } } } } } } }
+    });
+    if (!trip?.linkedRoute) return { cambios: [] };
+    const rutasDelViaje = [trip.reparto, ...(Array.isArray(trip.rutas) ? trip.rutas : [])].map(N).filter((r) => porRuta.has(r));
+    const cambios: any[] = [];
+    for (const p of trip.linkedRoute.stops) {
+        if (p.isReturnToBase) continue;
+        const ruta = N(p.ruta);
+        const candidatas = ruta ? (porRuta.has(ruta) ? [ruta] : []) : rutasDelViaje;
+        for (const r of candidatas) {
+            const unidad = porRuta.get(r)!.get(normClientNameForMatch(p.client?.name));
+            if (unidad && unidad !== ruta) { cambios.push({ stopId: p.id, unidad, parada: p.client?.name, ruta: p.ruta }); break; }
+        }
+    }
+    if (!cambios.length || !aplicar) return { cambios };
+    const resultado = await reasignarUnidadesDelViaje(req, tripId, cambios.map((c) => ({ stopId: c.stopId, unidad: c.unidad })));
+    return { cambios, resultado: resultado.body };
+}
+
+/** La unidad que la ruta predefinida le pone a cada parada, aplicada a viajes
+ *  ya cargados. POST /api/admin/aplicar-unidades-plantilla { key, ids: [..], dryRun? } */
+app.post('/api/admin/aplicar-unidades-plantilla', async (req: any, res: any) => {
+    if (req.body?.key !== 'r14-basestop-2026') return res.status(403).json({ error: 'Forbidden' });
+    const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isFinite);
+    if (!ids.length) return res.status(400).json({ error: 'Falta "ids"' });
+    try {
+        const viajes: any[] = [];
+        for (const id of ids) {
+            const r = await aplicarUnidadesDeLaPlantilla(req, id, !req.body?.dryRun);
+            if (r.cambios.length) viajes.push({ id, ...r });
+        }
+        res.json({ dryRun: !!req.body?.dryRun, revisados: ids.length, conCambios: viajes.length, viajes });
     } catch (e: any) {
-        console.error('PATCH unidades-de-paradas:', e);
+        console.error('aplicar-unidades-plantilla:', e);
         res.status(500).json({ error: e?.message || 'Error' });
     }
-};
+});
+
+/** La unidad propia de una parada de una ruta predefinida.
+ *  POST /api/admin/rutas-parada-unidad { key, ruta: "R22", parada: "CPII 6", unidad: "SAE LOMAS" | "", dryRun? } */
+app.post('/api/admin/rutas-parada-unidad', async (req: any, res: any) => {
+    if (req.body?.key !== 'r14-basestop-2026') return res.status(403).json({ error: 'Forbidden' });
+    try {
+        const ruta = String(req.body?.ruta || '').trim().toUpperCase();
+        const parada = normClientNameForMatch(req.body?.parada);
+        const unidad = String(req.body?.unidad ?? '').trim().toUpperCase() || null;
+        const t = (await (prisma as any).routeTemplate.findMany({ include: { stops: true } }))
+            .find((x: any) => String(x.name || '').trim().toUpperCase() === ruta);
+        if (!t) return res.status(404).json({ error: `No existe la ruta ${ruta}` });
+        const suyas = t.stops.filter((s: any) => normClientNameForMatch(s.name) === parada);
+        if (!suyas.length) return res.status(404).json({ error: `La ruta ${ruta} no tiene la parada ${req.body?.parada}`, paradas: t.stops.map((s: any) => s.name) });
+        const plan = { ruta: t.name, unidadDeLaRuta: t.businessUnit, paradas: suyas.map((s: any) => ({ id: s.id, name: s.name, antes: s.businessUnit, despues: unidad })) };
+        if (req.body?.dryRun) return res.json({ dryRun: true, plan });
+        await (prisma as any).routeStopTemplate.updateMany({ where: { id: { in: suyas.map((s: any) => s.id) } }, data: { businessUnit: unidad } });
+        await logAction(req, 'UPDATE', 'route-template', t.id, `${t.name}: unidad de ${req.body?.parada}`, plan.paradas.map((p: any) => ({ id: p.id, businessUnit: p.antes })), plan);
+        res.json({ ok: true, plan });
+    } catch (e: any) {
+        res.status(500).json({ error: e?.message || 'Error' });
+    }
+});
 app.patch('/api/v1/trips/:tripId/unidades-de-paradas', cambiarUnidadesDeParadas);
 
 /** Lo mismo con la clave de servicio, para arreglos de datos.
@@ -16399,6 +16496,14 @@ async function guardarParadasDelViaje(
             io.emit('trip:updated', { trip: { id: tripId } });
         } catch (emitErr) {
             console.warn('emit route:updated failed', emitErr);
+        }
+
+        // Las paradas que la ruta predefinida dice que son de otra unidad (el
+        // CPII 6 de Lomas en el R22) quedan con esa unidad desde que se cargan.
+        try {
+            await aplicarUnidadesDeLaPlantilla({ headers: { 'x-actor-name': 'Sistema (unidad de la parada en la ruta predefinida)' }, socket: {} }, tripId);
+        } catch (e: any) {
+            console.warn('unidades de la plantilla (viaje ' + tripId + '):', e?.message || e);
         }
 
         return { ok: true, tripId, routeId: route.id, stopCount: clientIds.length };
@@ -17734,6 +17839,23 @@ app.get('/api/v1/route-templates', async (req, res) => {
     }
 });
 
+/** La unidad propia de cada parada de una ruta al guardarla. Si la pantalla
+ *  la manda, vale esa ('' = la de la ruta). Si no la manda (un guardado viejo
+ *  que solo trae nombres), se conserva la que la parada ya tenia: si no,
+ *  reordenar la ruta le borraria la unidad al CPII 6 sin que nadie lo pida. */
+async function unidadesDeParadasDeLaPlantilla(templateId: string, nombres: string[], pedidas: any[]): Promise<(string | null)[]> {
+    const antes = await (prisma as any).routeStopTemplate.findMany({
+        where: { routeTemplateId: templateId }, select: { name: true, businessUnit: true }
+    });
+    const previa = new Map<string, string | null>();
+    for (const s of antes) previa.set(normClientNameForMatch(s.name), s.businessUnit || null);
+    return nombres.map((n, i) => {
+        const p = pedidas[i];
+        if (p !== undefined) return String(p ?? '').trim().toUpperCase() || null;
+        return previa.get(normClientNameForMatch(n)) ?? null;
+    });
+}
+
 async function upsertRouteTemplateByName(nameRaw: any, stopsRawInput: any, businessUnitRaw?: any) {
     const name = String(nameRaw || '').trim();
     // undefined = no lo mandaron, no se toca. '' = lo quieren vacio.
@@ -17746,6 +17868,8 @@ async function upsertRouteTemplateByName(nameRaw: any, stopsRawInput: any, busin
         .map((s: any) => String(s || '').trim())
         .filter(Boolean);
     if (stops.length === 0) throw new Error('stops vacío');
+    const unidadesPedidas = stopsRaw.filter((s: any) => s && String(typeof s === 'string' ? s : s?.name || '').trim())
+        .map((s: any) => (typeof s === 'string' ? undefined : s?.businessUnit));
 
     const all = await (prisma as any).routeTemplate.findMany({ select: { id: true, name: true } });
     const existing = all.find((t: any) => String(t.name || '').trim().toUpperCase() === name.toUpperCase());
@@ -17763,10 +17887,11 @@ async function upsertRouteTemplateByName(nameRaw: any, stopsRawInput: any, busin
         });
     }
 
+    const unidades = await unidadesDeParadasDeLaPlantilla(templateId as string, stops, unidadesPedidas);
     await (prisma as any).routeStopTemplate.deleteMany({ where: { routeTemplateId: templateId } });
     for (let i = 0; i < stops.length; i++) {
         await (prisma as any).routeStopTemplate.create({
-            data: { routeTemplateId: templateId, name: stops[i], sequence: i + 1 }
+            data: { routeTemplateId: templateId, name: stops[i], sequence: i + 1, businessUnit: unidades[i] }
         });
     }
     return (prisma as any).routeTemplate.findUnique({
@@ -17883,6 +18008,9 @@ app.put('/api/v1/route-templates/:id', async (req, res) => {
 
         // Update stops if provided
         if (Array.isArray(stops)) {
+            const nombres = stops.map((s: any) => String(typeof s === 'string' ? s : s?.name || ''));
+            const unidades = await unidadesDeParadasDeLaPlantilla(id, nombres,
+                stops.map((s: any) => (typeof s === 'string' ? undefined : s?.businessUnit)));
             await (prisma as any).routeStopTemplate.deleteMany({
                 where: { routeTemplateId: id }
             });
@@ -17890,7 +18018,8 @@ app.put('/api/v1/route-templates/:id', async (req, res) => {
             const stopsToCreate = stops.map((s: any, idx: number) => ({
                 routeTemplateId: id,
                 name: typeof s === 'string' ? s : s.name,
-                sequence: idx + 1
+                sequence: idx + 1,
+                businessUnit: unidades[idx]
             }));
 
             for (const stop of stopsToCreate) {
