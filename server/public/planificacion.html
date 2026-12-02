@@ -657,8 +657,17 @@
                 <div class="card-dark p-4 space-y-3 relative z-50">
                     <div class="flex flex-col lg:flex-row lg:items-center gap-3">
                         <div class="flex-1 relative min-w-0">
-                            <i data-lucide="search" class="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#A3AED0]"></i>
-                            <input type="text" id="planning-search" oninput="debouncedFilterWeekly()" placeholder="Buscar por chofer, zona, unidad o N° de viaje..." class="w-full bg-[#F4F7FE] border-0 rounded-xl py-2.5 pl-10 pr-4 text-[13px] font-medium text-[#1B2559] outline-none focus:ring-2 focus:ring-indigo-500/20">
+                            <!-- Busqueda con etiquetas: cada Enter deja lo escrito como etiqueta y se
+                                 puede seguir buscando otra cosa. Cada etiqueta se borra con su x. -->
+                            <div id="planning-search-box" onclick="document.getElementById('planning-search').focus()"
+                                 class="w-full min-h-[42px] bg-[#F4F7FE] rounded-xl pl-10 pr-2 py-1.5 flex flex-wrap items-center gap-1.5 cursor-text focus-within:ring-2 focus-within:ring-indigo-500/20">
+                                <i data-lucide="search" class="absolute left-3.5 top-[21px] -translate-y-1/2 w-4 h-4 text-[#A3AED0] pointer-events-none"></i>
+                                <span id="planning-search-tags" class="contents"></span>
+                                <input type="text" id="planning-search" oninput="debouncedFilterWeekly()" onkeydown="teclaBusquedaWeekly(event)" autocomplete="off"
+                                       placeholder="Buscar por chofer, auxiliar, reparto, zona, unidad o N° de viaje · Enter para sumar otra"
+                                       class="flex-1 min-w-[180px] bg-transparent border-0 py-1 text-[13px] font-medium text-[#1B2559] outline-none">
+                                <span id="planning-search-extra" class="contents"></span>
+                            </div>
                         </div>
                         <div class="flex flex-wrap items-center gap-2 shrink-0">
                             <label class="px-3.5 py-2.5 rounded-xl bg-[#F4F7FE] hover:bg-[#E8ECF8] text-[#1B2559] text-[11px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
@@ -21573,21 +21582,111 @@ Si solo querés sacar una parada, cancelá, abrí el viaje con Editar y tocá la
             return d;
         }
 
+        // ─── BUSQUEDA CON ETIQUETAS ───────────────────────────────────────────
+        // Cada Enter deja lo escrito como una etiqueta en la barra, y se puede
+        // seguir buscando otra cosa: "R12" Enter "R13" Enter muestra los dos.
+        // Con dos o mas etiquetas se elige si el viaje tiene que coincidir con
+        // CUALQUIERA (suma resultados) o con TODAS (achica: "Damián" + "CDI").
+        // var (no let): la tabla puede filtrarse antes de que el script llegue aca
+        var weeklySearchTags = [];
+        var weeklySearchModo = 'cualquiera';
+
+        function _sinAcentos(s) {
+            return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
+        }
+
+        /** Un numero (con o sin "#") es un numero de viaje. */
+        function _nroViajeDe(term) {
+            return (String(term || '').trim().match(/^(?:#|n[°º]\s*|viaje\s*)?(\d{3,})$/i) || [])[1] || null;
+        }
+
+        /** Todo lo que se esta buscando: las etiquetas y lo que esta escrito. */
+        function _terminosBusquedaWeekly() {
+            const escrito = (document.getElementById('planning-search')?.value || '').trim();
+            return [...(weeklySearchTags || []), ...(escrito ? [escrito] : [])];
+        }
+
+        function teclaBusquedaWeekly(e) {
+            const inp = e.target;
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                // "R12, R13" en un solo Enter deja dos etiquetas
+                const nuevas = String(inp.value || '').split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+                if (!nuevas.length) return;
+                for (const n of nuevas) {
+                    if (!weeklySearchTags.some((t) => _sinAcentos(t) === _sinAcentos(n))) weeklySearchTags.push(n);
+                }
+                inp.value = '';
+                pintarTagsBusquedaWeekly();
+                filterWeeklyData();
+            } else if (e.key === 'Backspace' && !inp.value && weeklySearchTags.length) {
+                // Con la barra vacia, borrar saca la ultima etiqueta
+                weeklySearchTags.pop();
+                pintarTagsBusquedaWeekly();
+                filterWeeklyData();
+            }
+        }
+
+        function quitarTagBusquedaWeekly(i) {
+            weeklySearchTags.splice(i, 1);
+            pintarTagsBusquedaWeekly();
+            filterWeeklyData();
+            document.getElementById('planning-search')?.focus();
+        }
+
+        function borrarBusquedaWeekly() {
+            weeklySearchTags = [];
+            const inp = document.getElementById('planning-search');
+            if (inp) inp.value = '';
+            pintarTagsBusquedaWeekly();
+            filterWeeklyData();
+            inp?.focus();
+        }
+
+        function modoBusquedaWeekly(m) {
+            weeklySearchModo = m === 'todas' ? 'todas' : 'cualquiera';
+            pintarTagsBusquedaWeekly();
+            filterWeeklyData();
+        }
+
+        function pintarTagsBusquedaWeekly() {
+            const cont = document.getElementById('planning-search-tags');
+            const extra = document.getElementById('planning-search-extra');
+            if (!cont || !extra) return;
+            cont.innerHTML = weeklySearchTags.map((t, i) => `<span class="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold max-w-[220px]">
+                    <span class="truncate">${escapeHtmlWeekly(t)}</span>
+                    <button type="button" onclick="event.stopPropagation(); quitarTagBusquedaWeekly(${i})" aria-label="Quitar ${escapeHtmlWeekly(t)}" title="Quitar"
+                            class="w-4 h-4 rounded grid place-items-center hover:bg-white/25 text-[13px] leading-none">×</button>
+                </span>`).join('');
+            const btnModo = (m, txt) => `<button type="button" onclick="event.stopPropagation(); modoBusquedaWeekly('${m}')"
+                    class="px-2 py-1 rounded-md text-[10px] font-black uppercase tracking-wider ${weeklySearchModo === m ? 'bg-white text-indigo-700 shadow-sm' : 'text-[#A3AED0] hover:text-[#1B2559]'}">${txt}</button>`;
+            extra.innerHTML = weeklySearchTags.length
+                ? `${weeklySearchTags.length >= 2 ? `<span class="inline-flex items-center rounded-lg bg-[#E8ECF8] p-0.5" title="Cualquiera: muestra los viajes de cualquiera de las búsquedas. Todas: solo los que coinciden con todas a la vez.">${btnModo('cualquiera', 'Cualquiera')}${btnModo('todas', 'Todas')}</span>` : ''}
+                   <button type="button" onclick="event.stopPropagation(); borrarBusquedaWeekly()" class="px-2 py-1 rounded-md text-[10px] font-bold text-indigo-600 hover:underline whitespace-nowrap">Borrar todo</button>`
+                : '';
+        }
+
         function filterWeeklyData() {
-            const query = (document.getElementById('planning-search')?.value || '').toLowerCase();
             const mode = activeDateFilterMode || 'mes';
 
-            // Un numero (con o sin "#") es un numero de viaje. Se busca entre
-            // TODOS los viajes cargados, sin importar el dia o el mes elegido:
-            // quien busca el 10063 quiere ese viaje, no el de hoy.
-            const nroViaje = (query.trim().match(/^(?:#|n[°º]\s*|viaje\s*)?(\d{3,})$/) || [])[1] || null;
+            // Lo que se busca: las etiquetas y lo escrito. Un numero (con o sin
+            // "#") es un numero de viaje y se busca entre TODOS los viajes
+            // cargados, sin importar el dia o el mes elegido: quien busca el
+            // 10063 quiere ese viaje, no el de hoy.
+            const terminos = _terminosBusquedaWeekly();
+            const nrosViaje = terminos.map(_nroViajeDe).filter(Boolean);
+            const textos = terminos.filter((q) => !_nroViajeDe(q)).map(_sinAcentos);
+            const nroViaje = nrosViaje.length && !textos.length ? nrosViaje : null;
 
-            const matchesSearch = (t) =>
-                (t.driver || '').toLowerCase().includes(query) ||
-                (t.zone || '').toLowerCase().includes(query) ||
-                (getLocalidadFromZone(t.zone) || '').toLowerCase().includes(query) ||
-                (t.businessUnit || '').toLowerCase().includes(query) ||
-                (t.vehicle || '').toLowerCase().includes(query);
+            // Un viaje coincide con una busqueda si la tiene el chofer, un
+            // auxiliar, el reparto, la zona o localidad, la unidad o la patente.
+            const coincideCon = (t, q) => [
+                t.driver, t.auxiliar, t.auxiliar2, t.auxiliar3, t.reparto, t.tripType,
+                t.zone, getLocalidadFromZone(t.zone), t.businessUnit, t.vehicle
+            ].some((v) => v && _sinAcentos(v).includes(q));
+            const matchesSearch = (t) => !textos.length || (weeklySearchModo === 'todas'
+                ? textos.every((q) => coincideCon(t, q))
+                : textos.some((q) => coincideCon(t, q)));
 
             const matchesContract = (t) => {
                 if (activeFilter === 'ALL') return true;
@@ -21704,16 +21803,27 @@ Si solo querés sacar una parada, cancelá, abrí el viaje con Editar y tocá la
             // meses traidos por el Panel): 480 con un solo dia elegido.
             __resumenPeriodo = { n: planningData.filter(matchesDate).length, etiqueta: _etiquetaDelPeriodo(mode) };
 
+            // Solo numeros de viaje: esos viajes, de cualquier fecha
             if (nroViaje) {
-                filteredPlanning = applyWeeklySort(planningData.filter(t => String(t.id).startsWith(nroViaje)));
+                filteredPlanning = applyWeeklySort(planningData.filter(t => nroViaje.some(n => String(t.id).startsWith(n))));
                 renderPlanningTable(filteredPlanning);
                 try { _updateSortIndicators(); } catch(_) {}
-                // No esta cargado (es de otro mes): se lo pide al servidor
-                if (!filteredPlanning.some(t => String(t.id) === nroViaje)) _traerViajePorNumero(nroViaje);
+                // El que no esta cargado (es de otro mes) se le pide al servidor
+                for (const n of nroViaje) if (!filteredPlanning.some(t => String(t.id) === n)) _traerViajePorNumero(n);
                 return;
             }
 
             filteredPlanning = planningData.filter(t => matchesSearch(t) && matchesContract(t) && matchesDate(t) && matchesColumnFilters(t));
+            // Numeros de viaje mezclados con texto: con "Cualquiera" se suman
+            // esos viajes; con "Todas", el viaje tiene que ser uno de esos.
+            if (nrosViaje.length) {
+                const esUno = (t) => nrosViaje.some(n => String(t.id).startsWith(n));
+                if (weeklySearchModo === 'todas') filteredPlanning = filteredPlanning.filter(esUno);
+                else {
+                    const ya = new Set(filteredPlanning.map(t => t.id));
+                    filteredPlanning = filteredPlanning.concat(planningData.filter(t => esUno(t) && !ya.has(t.id)));
+                }
+            }
             // Aplica orden activo (si lo hay) antes de renderizar
             filteredPlanning = applyWeeklySort(filteredPlanning);
             renderPlanningTable(filteredPlanning);
@@ -21762,8 +21872,7 @@ Si solo querés sacar una parada, cancelá, abrí el viaje con Editar y tocá la
                 __weeklyTripsById.set(t.id, t);
                 _weeklyRebuildPlanningData();
                 // Solo se redibuja si todavia estan buscando ese numero
-                const q = (document.getElementById('planning-search')?.value || '').trim().toLowerCase();
-                if ((q.match(/(\d{3,})$/) || [])[1] === String(nro)) filterWeeklyData();
+                if (_terminosBusquedaWeekly().some(q => _nroViajeDe(q) === String(nro))) filterWeeklyData();
             } catch (e) {
                 __viajesPedidosPorNumero.delete(nro);
                 console.warn('[Buscar viaje]', nro, e);
