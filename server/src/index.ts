@@ -4019,15 +4019,17 @@ app.post('/api/admin/corregir-salidas', async (req: any, res: any) => {
 });
 
 /** Pasa a cada viaje los puntos de su chofer guardados con otro viaje.
- *  POST /api/admin/reasignar-gps { key, desde: 'AAAA-MM-DD', hasta: 'AAAA-MM-DD', dryRun? } */
+ *  rutas: [routeId] = solo esas reciben puntos (para no tocar el resto del dia).
+ *  POST /api/admin/reasignar-gps { key, desde: 'AAAA-MM-DD', hasta: 'AAAA-MM-DD', rutas?, dryRun? } */
 app.post('/api/admin/reasignar-gps', async (req: any, res: any) => {
     const { key, desde, hasta, dryRun } = req.body || {};
+    const soloRutas = (Array.isArray(req.body?.rutas) ? req.body.rutas : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
     if (key !== 'r14-basestop-2026') return res.status(403).json({ error: 'Forbidden' });
     const d = /^\d{4}-\d{2}-\d{2}$/.test(String(desde || '')) ? utcDayRange(String(desde)).start : null;
     const h = /^\d{4}-\d{2}-\d{2}$/.test(String(hasta || '')) ? utcDayRange(String(hasta)).end : null;
     if (!d || !h || h < d) return res.status(400).json({ error: 'desde y hasta (AAAA-MM-DD)' });
     try {
-        const r = await reasignarGpsDeRutas(prisma, d, h, { dryRun: !!dryRun });
+        const r = await reasignarGpsDeRutas(prisma, d, h, { dryRun: !!dryRun, soloRutas });
         if (!dryRun && r.puntosMovidos) {
             await logAction(req, 'UPDATE', 'settings', 0, `GPS reasignado a su viaje (${desde} a ${hasta})`, null,
                 { puntos: r.puntosMovidos, rutas: r.porRuta.map((x) => x.routeId) });

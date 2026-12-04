@@ -89,7 +89,7 @@ export interface ResultadoReasignacion {
 /** Pasa a cada viaje los puntos de su chofer que cayeron dentro de su horario
  *  y estaban guardados con otro viaje (o con ninguno). Los recorridos dibujados
  *  de los viajes tocados se borran para que se vuelvan a armar. */
-export async function reasignarGpsDeRutas(prisma: any, desde: Date, hasta: Date, opciones: { dryRun?: boolean } = {}): Promise<ResultadoReasignacion> {
+export async function reasignarGpsDeRutas(prisma: any, desde: Date, hasta: Date, opciones: { dryRun?: boolean; soloRutas?: number[] } = {}): Promise<ResultadoReasignacion> {
     const rutas = await prisma.route.findMany({
         where: {
             driverId: { not: null },
@@ -103,6 +103,8 @@ export async function reasignarGpsDeRutas(prisma: any, desde: Date, hasta: Date,
     const tocadas = new Set<number>();
     const ahora = new Date();
     for (const r of rutas) {
+        // soloRutas: recibe puntos solo esa ruta (las demas igual cuentan para cortar su horario)
+        if (opciones.soloRutas?.length && !opciones.soloRutas.includes(r.id)) continue;
         // Si otro viaje del mismo chofer arranca antes de que este termine, el
         // tramo en comun es del que arranco despues (la misma regla que al
         // guardar): este viaje llega hasta ahi, sin incluirlo. Asi una segunda
