@@ -1019,6 +1019,23 @@
                     </div>
                 </div>
 
+                <!-- Control con la planilla de Tesoreria: el servidor la baja de
+                     SharePoint y la cruza con los viajes de las fechas de arriba. -->
+                <div id="pagos-control" class="card-dark p-4 sm:p-5 space-y-3">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-[13px] font-bold text-[#1B2559] flex items-center gap-2"><i data-lucide="scale" class="w-4 h-4 text-indigo-600"></i> Control con la planilla de Tesorería</div>
+                            <div id="pagos-control-fuente" class="text-[11px] text-[#A3AED0] mt-0.5">Compara los viajes de las fechas elegidas arriba con lo que paga Tesorería, viaje por viaje.</div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button type="button" id="pagos-control-releer" onclick="compararConTesoreria(true)" title="Volver a leer la planilla de SharePoint" class="hidden p-2 rounded-xl bg-[#F4F7FE] hover:bg-[#E8ECF8] text-[#1B2559]"><i data-lucide="refresh-cw" class="w-4 h-4"></i></button>
+                            <button type="button" id="pagos-control-cerrar" onclick="cerrarControlTesoreria()" class="hidden px-3 py-2 rounded-xl bg-[#F4F7FE] hover:bg-[#E8ECF8] text-[#1B2559] text-[11px] font-bold">Ocultar</button>
+                            <button type="button" id="pagos-control-btn" onclick="compararConTesoreria(false)" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold disabled:opacity-60">Comparar</button>
+                        </div>
+                    </div>
+                    <div id="pagos-control-cuerpo" class="hidden space-y-3"></div>
+                </div>
+
                 <!-- Una tarjeta por proveedor. Todas las filas, de cualquier nivel,
                      usan la misma grilla (.pay-cols): los numeros quedan alineados
                      de una tarjeta a la otra. -->
@@ -20984,6 +21001,184 @@ Si solo querés sacar una parada, cancelá, abrí el viaje con Editar y tocá la
                 b.classList.toggle('text-[#A3AED0]', !si);
                 b.setAttribute('aria-selected', si ? 'true' : 'false');
             });
+            _avisoFechasControlTesoreria();
+        }
+
+        // ─── CONTROL CON LA PLANILLA DE TESORERIA ───────────────────────────
+        // El servidor baja de SharePoint la planilla con la que paga Tesoreria
+        // (hoja Base) y la cruza con los viajes de las fechas elegidas arriba:
+        // mismo chofer, despues mismo reparto, despues mismo proveedor y monto.
+        // Solo muestra: los arreglos se hacen abriendo cada viaje.
+        let _controlTesoreria = null;          // ultima respuesta del servidor
+        let _controlTesoreriaFechas = null;    // las fechas con que se pidio
+        let _controlTesoreriaFiltro = 'todas';
+        const ORDEN_CONTROL_TESORERIA = ['distinto_valor', 'falta_en_sistema', 'propio_en_sistema', 'falta_en_planilla', 'otro_proveedor', 'otro_chofer'];
+        const COLOR_CONTROL_TESORERIA = {
+            distinto_valor: 'bg-rose-50 text-rose-700', falta_en_sistema: 'bg-rose-50 text-rose-700',
+            propio_en_sistema: 'bg-amber-50 text-amber-700', falta_en_planilla: 'bg-amber-50 text-amber-700',
+            otro_proveedor: 'bg-violet-50 text-violet-700', otro_chofer: 'bg-slate-100 text-slate-600'
+        };
+        const _escCT = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const _diaCT = (ymd) => ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}` : '';
+        const _plataCT = (n) => {
+            const v = Math.round(Number(n) || 0);
+            return (v < 0 ? '− ' : '') + _formatCurrency(Math.abs(v));
+        };
+
+        async function compararConTesoreria(refrescar) {
+            const btn = document.getElementById('pagos-control-btn');
+            const cuerpo = document.getElementById('pagos-control-cuerpo');
+            const desde = document.getElementById('payments-date-from')?.value || '';
+            const hasta = document.getElementById('payments-date-to')?.value || '';
+            const q = new URLSearchParams();
+            if (desde) q.set('desde', desde);
+            if (hasta) q.set('hasta', hasta);
+            if (refrescar) q.set('refrescar', '1');
+            if (btn) { btn.disabled = true; btn.textContent = 'Leyendo la planilla…'; }
+            try {
+                const res = await fetch(`${API_URL}/pagos/control-tesoreria?${q}`, { headers: getActorHeaders() });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+                _controlTesoreria = d;
+                _controlTesoreriaFechas = { desde, hasta };
+                pintarControlTesoreria();
+            } catch (e) {
+                cuerpo.classList.remove('hidden');
+                cuerpo.innerHTML = `<div class="rounded-xl bg-rose-50 text-rose-700 text-[12px] p-3">No se pudo comparar: ${_escCT(e.message || e)}</div>`;
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = _controlTesoreria ? 'Comparar de nuevo' : 'Comparar'; }
+                document.getElementById('pagos-control-cerrar')?.classList.remove('hidden');
+                document.getElementById('pagos-control-releer')?.classList.toggle('hidden', !_controlTesoreria);
+            }
+        }
+
+        function cerrarControlTesoreria() {
+            _controlTesoreria = null;
+            _controlTesoreriaFechas = null;
+            document.getElementById('pagos-control-cuerpo')?.classList.add('hidden');
+            document.getElementById('pagos-control-cerrar')?.classList.add('hidden');
+            document.getElementById('pagos-control-releer')?.classList.add('hidden');
+            const btn = document.getElementById('pagos-control-btn');
+            if (btn) btn.textContent = 'Comparar';
+            const f = document.getElementById('pagos-control-fuente');
+            if (f) f.textContent = 'Compara los viajes de las fechas elegidas arriba con lo que paga Tesorería, viaje por viaje.';
+        }
+
+        function filtrarControlTesoreria(tipo) {
+            _controlTesoreriaFiltro = tipo;
+            pintarControlTesoreria();
+        }
+
+        /** Si cambiaron Desde/Hasta despues de comparar, lo de abajo ya no es
+         *  de esas fechas: se avisa en vez de mostrarlo como si lo fuera. */
+        function _avisoFechasControlTesoreria() {
+            const el = document.getElementById('pagos-control-fechas');
+            if (!el || !_controlTesoreriaFechas) return;
+            const desde = document.getElementById('payments-date-from')?.value || '';
+            const hasta = document.getElementById('payments-date-to')?.value || '';
+            el.classList.toggle('hidden', desde === _controlTesoreriaFechas.desde && hasta === _controlTesoreriaFechas.hasta);
+        }
+
+        function pintarControlTesoreria() {
+            const d = _controlTesoreria;
+            const cuerpo = document.getElementById('pagos-control-cuerpo');
+            if (!d || !cuerpo) return;
+            cuerpo.classList.remove('hidden');
+            const p = d.planilla || {};
+            const guardada = p.modificado ? new Date(p.modificado).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+            const fuente = document.getElementById('pagos-control-fuente');
+            if (fuente) {
+                const nombre = p.url
+                    ? `<a href="${_escCT(p.url)}" target="_blank" rel="noopener" class="text-indigo-600 font-semibold hover:underline">${_escCT(p.nombre)}</a>`
+                    : `<span class="font-semibold text-[#1B2559]">${_escCT(p.nombre)}</span>`;
+                fuente.innerHTML = `Planilla ${nombre} · guardada el ${_escCT(guardada)} · tiene cargado hasta el ${_diaCT(p.hasta)}`;
+            }
+            const avisoFechas = `<div id="pagos-control-fechas" class="hidden text-[11px] text-indigo-700 bg-indigo-50 rounded-lg px-3 py-1.5">Cambiaste las fechas de arriba: tocá <b>Comparar de nuevo</b> para ver esas.</div>`;
+            if (d.sinDatos) {
+                cuerpo.innerHTML = avisoFechas + `<div class="rounded-xl bg-[#F4F7FE] text-[#1B2559] text-[12px] p-3">La planilla de Tesorería todavía no tiene esas fechas: tiene cargado hasta el ${_diaCT(p.hasta)}.</div>`;
+                return;
+            }
+            const t = d.totales || {};
+            const dif = Math.round(t.diferencia || 0);
+            const recorte = d.hasta < (d.pedido?.hasta || d.hasta)
+                ? `<div class="text-[11px] text-amber-700 bg-amber-50 rounded-lg px-3 py-1.5">Se compara del ${_diaCT(d.desde)} al ${_diaCT(d.hasta)}: la planilla de Tesorería todavía no tiene los días siguientes.</div>`
+                : `<div class="text-[11px] text-[#A3AED0]">Del ${_diaCT(d.desde)} al ${_diaCT(d.hasta)}.</div>`;
+            const numero = (titulo, valor, sub, color) => `
+                <div class="rounded-xl bg-[#F4F7FE] px-3 py-2.5 min-w-0">
+                    <div class="text-[11px] font-semibold text-[#A3AED0] truncate">${titulo}</div>
+                    <div class="text-lg font-extrabold tabular-nums truncate ${color || 'text-[#1B2559]'}">${valor}</div>
+                    <div class="text-[11px] text-[#A3AED0] truncate">${sub}</div>
+                </div>`;
+            const numeros = `<div class="grid grid-cols-3 gap-2">
+                ${numero('Tesorería paga', _formatCurrency(t.planilla), `${t.filasPlanilla || 0} filas`)}
+                ${numero('El sistema tiene', _formatCurrency(t.sistema), `${t.viajesSistema || 0} viajes con valor`)}
+                ${numero(dif === 0 ? 'Coinciden' : (dif < 0 ? 'Al sistema le faltan' : 'El sistema tiene de más'), _formatCurrency(Math.abs(dif)), 'sistema − Tesorería', dif === 0 ? 'text-emerald-600' : 'text-rose-600')}
+            </div>`;
+
+            const conteo = d.conteo || {};
+            const tipos = ORDEN_CONTROL_TESORERIA.filter((k) => conteo[k] > 0);
+            if (_controlTesoreriaFiltro !== 'todas' && !tipos.includes(_controlTesoreriaFiltro)) _controlTesoreriaFiltro = 'todas';
+            const chip = (k, txt, n) => {
+                const si = _controlTesoreriaFiltro === k;
+                return `<button type="button" onclick="filtrarControlTesoreria('${k}')" class="px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${si ? 'bg-indigo-600 text-white' : 'bg-[#F4F7FE] text-[#1B2559] hover:bg-[#E8ECF8]'}">${_escCT(txt)} <span class="${si ? 'opacity-80' : 'text-[#A3AED0]'}">${n}</span></button>`;
+            };
+            const total = (d.diferencias || []).length;
+            const chips = total ? `<div class="flex flex-wrap gap-1">${chip('todas', 'Todas', total)}${tipos.map((k) => chip(k, d.titulos?.[k] || k, conteo[k])).join('')}</div>` : '';
+
+            const lista = (d.diferencias || []).filter((x) => _controlTesoreriaFiltro === 'todas' || x.tipo === _controlTesoreriaFiltro);
+            const ladoTesoreria = (pl) => !pl ? '<span class="text-[#A3AED0]">—</span>' : `
+                <div class="font-semibold text-[#1B2559]">${_escCT(pl.chofer)}</div>
+                <div class="text-[11px] text-[#A3AED0]">${_escCT(pl.proveedor)}${pl.detalle ? ' · ' + _escCT(pl.detalle) : ''}</div>
+                <div class="tabular-nums font-bold text-[#1B2559]">${_formatCurrency(pl.valor)}</div>`;
+            const ladoSistema = (si) => !si ? '<span class="text-[#A3AED0]">—</span>' : si.viajes.map((v) => `
+                <div class="mb-1 last:mb-0">
+                    <button type="button" onclick="openEditTripModal(${Number(v.id)})" class="text-indigo-600 font-bold hover:underline">#${Number(v.id)}</button>
+                    <span class="font-semibold text-[#1B2559]">${_escCT(v.chofer)}</span>
+                    <div class="text-[11px] text-[#A3AED0]">${_escCT(v.proveedor)} · ${_escCT(v.reparto)}${String(v.contrato || '').toLowerCase() === 'propio' ? ' · <b class="text-amber-700">propio</b>' : ''}</div>
+                    <div class="tabular-nums font-bold text-[#1B2559]">${_formatCurrency(v.valor)}</div>
+                </div>`).join('');
+            const filas = lista.map((x) => `
+                <tr class="border-t border-[#E9EDF7] align-top">
+                    <td class="py-2.5 pr-3 font-bold text-[#1B2559] whitespace-nowrap">${_diaCT(x.fecha)}</td>
+                    <td class="py-2.5 pr-3 text-[#1B2559] whitespace-nowrap">${_escCT(x.reparto)}</td>
+                    <td class="py-2.5 pr-3 max-w-[300px]">
+                        <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${COLOR_CONTROL_TESORERIA[x.tipo] || ''}">${_escCT(d.titulos?.[x.tipo] || x.tipo)}</span>
+                        <div class="text-[11px] text-[#707EAE] mt-1">${_escCT(x.queHacer)}</div>
+                    </td>
+                    <td class="py-2.5 pr-3">${ladoTesoreria(x.planilla)}</td>
+                    <td class="py-2.5 pr-3">${ladoSistema(x.sistema)}</td>
+                    <td class="py-2.5 text-right tabular-nums font-extrabold whitespace-nowrap ${Math.round(x.diferencia) === 0 ? 'text-[#A3AED0]' : (x.diferencia < 0 ? 'text-rose-600' : 'text-amber-600')}">${Math.round(x.diferencia) === 0 ? '$ 0' : _plataCT(x.diferencia)}</td>
+                </tr>`).join('');
+            const tabla = total ? `
+                <div class="overflow-x-auto -mx-1 px-1">
+                    <table class="w-full min-w-[860px] text-[12px]">
+                        <thead><tr class="text-left text-[10px] font-bold uppercase text-[#A3AED0]">
+                            <th class="pb-1.5 pr-3">Día</th><th class="pb-1.5 pr-3">Reparto</th><th class="pb-1.5 pr-3">Qué pasa</th>
+                            <th class="pb-1.5 pr-3">Tesorería</th><th class="pb-1.5 pr-3">Sistema</th><th class="pb-1.5 text-right">Diferencia</th>
+                        </tr></thead>
+                        <tbody>${filas}</tbody>
+                    </table>
+                </div>`
+                : '<div class="rounded-xl bg-emerald-50 text-emerald-700 text-[12px] p-3">No hay diferencias: cada fila de Tesorería tiene su viaje, con el mismo monto y proveedor.</div>';
+
+            const provs = (d.porProveedor || []).map((g) => `
+                <tr class="border-t border-[#E9EDF7]">
+                    <td class="py-1.5 pr-3 font-semibold text-[#1B2559]">${_escCT(g.proveedor)}</td>
+                    <td class="py-1.5 pr-3 text-right tabular-nums">${_formatCurrency(g.planilla)}</td>
+                    <td class="py-1.5 pr-3 text-right tabular-nums">${_formatCurrency(g.sistema)}</td>
+                    <td class="py-1.5 text-right tabular-nums font-bold ${Math.round(g.diferencia) === 0 ? 'text-[#A3AED0]' : (g.diferencia < 0 ? 'text-rose-600' : 'text-amber-600')}">${Math.round(g.diferencia) === 0 ? '$ 0' : _plataCT(g.diferencia)}</td>
+                </tr>`).join('');
+            const porProveedor = provs ? `
+                <details class="rounded-xl bg-[#F4F7FE] px-3 py-2">
+                    <summary class="cursor-pointer text-[12px] font-bold text-[#1B2559]">Por proveedor</summary>
+                    <table class="w-full text-[12px] mt-2">
+                        <thead><tr class="text-[10px] font-bold uppercase text-[#A3AED0]"><th class="text-left pb-1">Proveedor</th><th class="text-right pb-1 pr-3">Tesorería</th><th class="text-right pb-1 pr-3">Sistema</th><th class="text-right pb-1">Diferencia</th></tr></thead>
+                        <tbody>${provs}</tbody>
+                    </table>
+                </details>` : '';
+
+            cuerpo.innerHTML = avisoFechas + recorte + numeros + chips + tabla + porProveedor;
+            _avisoFechasControlTesoreria();
         }
 
         function setPaymentsDateRange(preset) {

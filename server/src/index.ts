@@ -30,7 +30,8 @@ import {
 import { armarLibroViajes, resumenHorasPorPersona } from './libroViajes';
 import { presupuestoDelAnio } from './presupuestoViajes';
 import { metricasDelMes } from './metricasDashboard';
-import { subirArchivo, bajarArchivo, sharepointConfigurado, faltanVariablesSharepoint, diagnosticoSharepoint, limpiarTokenSharepoint } from './sharepoint';
+import { subirArchivo, bajarArchivo, listarCarpeta, sharepointConfigurado, faltanVariablesSharepoint, diagnosticoSharepoint, limpiarTokenSharepoint } from './sharepoint';
+import { leerPlanillaPagos, conciliarPagos, clave as claveTexto, TITULO_TIPO, LecturaPlanilla, ViajeParaConciliar } from './conciliacionPagos';
 import { leerPlanillaCajones, compararCajones, agruparPorPeriodo, repartoDeViaje, MovimientoApp, TipoPlanilla } from './planillaCajones';
 import { completarHorasDelViaje, completarHorasAlCerrar, barrerViajesSinHoras } from './horasEstimadas';
 import { ralearGpsViejo, ralearVentana, GPS_SEGUNDOS_RALEO } from './gpsRaleo';
@@ -15020,6 +15021,86 @@ app.post('/api/v1/trips', async (req, res) => {
         if (notifyTarget) notifyDriver(notifyTarget, 'Nuevo viaje asignado', `Tenés un viaje asignado para ${trip.zone || 'hoy'}`, { tripId: trip.id });
     } catch (e: any) {
         res.status(500).json({ error: e?.message || 'Error creando viaje' });
+    }
+});
+
+// ── PLANILLA DE PAGOS vs PLANILLA DE TESORERIA (ver conciliacionPagos.ts) ──
+// Tesoreria deja una copia por semana ("PLANIFICACION DIARIA 24 al 29-11.xlsx")
+// en Fletes 2026, y cada copia trae la hoja Base entera desde septiembre. Se
+// toma, de las 3 mas nuevas, la que llega mas lejos en fechas (alguien puede
+// tocar una semana vieja despues). Se relee cada 5 minutos como mucho.
+const carpetaPagosTesoreria = () => process.env.SP_CARPETA_PAGOS
+    || 'Administración/Tesorería/Pago a Proveedores/Real de Catorce S.a/Fletes 2026';
+let _planillaPagos: { leida: number; lectura: LecturaPlanilla; nombre: string; modificado: string; url?: string } | null = null;
+async function planillaDePagosTesoreria(refrescar: boolean) {
+    if (!refrescar && _planillaPagos && Date.now() - _planillaPagos.leida < 5 * 60_000) return _planillaPagos;
+    const carpeta = carpetaPagosTesoreria();
+    const l = await listarCarpeta(carpeta);
+    if (!l.ok) throw new Error(`No se pudo abrir la carpeta de Tesorería en SharePoint (${carpeta}): ${l.error}`);
+    const candidatos = (l.archivos || [])
+        .filter((a) => !a.esCarpeta && /\.xlsx$/i.test(a.nombre) && !a.nombre.startsWith('~$') && claveTexto(a.nombre).includes('PLANIFICACION'))
+        .sort((a, b) => String(b.modificado).localeCompare(String(a.modificado)))
+        .slice(0, 3);
+    if (!candidatos.length) throw new Error(`No hay planillas "PLANIFICACION DIARIA" en ${carpeta}`);
+    let mejor: { lectura: LecturaPlanilla; nombre: string; modificado: string; url?: string } | null = null;
+    const errores: string[] = [];
+    for (const a of candidatos) {
+        const b = await bajarArchivo(a.ruta);
+        if (!b.ok || !b.buffer) { errores.push(`${a.nombre}: ${b.error}`); continue; }
+        try {
+            const lectura = leerPlanillaPagos(b.buffer);
+            if (!mejor || (lectura.ultima || '') > (mejor.lectura.ultima || '')) {
+                mejor = { lectura, nombre: a.nombre, modificado: a.modificado, url: a.url };
+            }
+        } catch (e: any) { errores.push(`${a.nombre}: ${e?.message || e}`); }
+    }
+    if (!mejor) throw new Error(`No se pudo leer ninguna planilla de Tesorería. ${errores.join(' | ')}`);
+    _planillaPagos = { leida: Date.now(), ...mejor };
+    return _planillaPagos;
+}
+
+/** Lo que paga Tesoreria contra lo que tiene el sistema, viaje por viaje.
+ *  Solo lee. GET /api/v1/pagos/control-tesoreria?desde=AAAA-MM-DD&hasta=AAAA-MM-DD[&refrescar=1] */
+app.get('/api/v1/pagos/control-tesoreria', sesionOClave, async (req: any, res: any) => {
+    try {
+        const ymd = (v: any) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null;
+        const hoy = buenosAiresYmd();
+        const desde = ymd(req.query.desde) || hoy.slice(0, 8) + '01';
+        const hasta = ymd(req.query.hasta) || hoy;
+        if (desde > hasta) return res.status(400).json({ error: 'La fecha desde es posterior a hasta' });
+
+        const pl = await planillaDePagosTesoreria(String(req.query.refrescar || '') === '1');
+        const planilla = {
+            nombre: pl.nombre, modificado: pl.modificado, url: pl.url,
+            desde: pl.lectura.primera, hasta: pl.lectura.ultima, leida: new Date(pl.leida).toISOString()
+        };
+        // Despues del ultimo dia cargado en la planilla no hay con que comparar:
+        // todo saldria como "falta en la planilla".
+        const hastaEf = pl.lectura.ultima && pl.lectura.ultima < hasta ? pl.lectura.ultima : hasta;
+        if (hastaEf < desde) {
+            return res.json({ planilla, pedido: { desde, hasta }, sinDatos: true, titulos: TITULO_TIPO });
+        }
+        const ini = new Date(`${desde}T03:00:00.000Z`);
+        const fin = new Date(new Date(`${hastaEf}T03:00:00.000Z`).getTime() + 24 * 3600_000);
+        const trips = await prisma.trip.findMany({
+            where: { date: { gte: ini, lt: fin } },
+            select: {
+                id: true, date: true, driver: true, provider: true, contractType: true, value: true,
+                reparto: true, tripType: true, businessUnit: true, pagaAparte: true, assignedMobileUser: true
+            }
+        });
+        const viajes: ViajeParaConciliar[] = sinViajesDePrueba(trips).map((t: any) => ({
+            id: t.id, fecha: buenosAiresYmd(new Date(t.date)),
+            chofer: t.driver || '', proveedor: t.provider || '', contrato: t.contractType || '',
+            reparto: t.reparto || t.tripType || '', unidad: t.businessUnit || '',
+            valor: Number(t.value) || 0, pagaAparte: !!t.pagaAparte
+        }));
+        const filas = pl.lectura.filas.filter((f) => f.fecha >= desde && f.fecha <= hastaEf);
+        const r = conciliarPagos(filas, viajes, desde, hastaEf);
+        res.json({ planilla, pedido: { desde, hasta }, titulos: TITULO_TIPO, ...r });
+    } catch (e: any) {
+        console.error('GET /pagos/control-tesoreria:', e);
+        res.status(500).json({ error: e?.message || 'Error comparando con la planilla de Tesorería' });
     }
 });
 

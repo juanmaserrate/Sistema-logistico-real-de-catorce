@@ -157,6 +157,37 @@ export async function bajarArchivo(ruta: string): Promise<ResultadoBajada> {
     }
 }
 
+export type ArchivoDeCarpeta = { nombre: string; ruta: string; modificado: string; bytes: number; url?: string; esCarpeta: boolean };
+
+/** Lo que hay dentro de una carpeta del sitio (un solo nivel). Solo lee. */
+export async function listarCarpeta(ruta: string): Promise<{ ok: boolean; archivos?: ArchivoDeCarpeta[]; error?: string; codigo?: string }> {
+    if (!sharepointConfigurado()) {
+        return { ok: false, error: `Faltan variables: ${faltanVariablesSharepoint().join(', ')}` };
+    }
+    const drive = String(process.env.SP_DRIVE_ID).trim();
+    const limpia = String(ruta || '').replace(/^\/+|\/+$/g, '');
+    try {
+        const token = await obtenerToken();
+        const archivos: ArchivoDeCarpeta[] = [];
+        let url: string | null = `https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(drive)}/root:/${encodeURI(limpia)}:/children?$top=200&$select=name,lastModifiedDateTime,size,webUrl,folder,file`;
+        while (url) {
+            const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+            const data: any = await res.json().catch(() => ({}));
+            if (!res.ok) return { ok: false, error: data?.error?.message || `HTTP ${res.status}`, codigo: data?.error?.code || String(res.status) };
+            for (const it of data.value || []) {
+                archivos.push({
+                    nombre: it.name, ruta: `${limpia}/${it.name}`, modificado: it.lastModifiedDateTime,
+                    bytes: Number(it.size) || 0, url: it.webUrl, esCarpeta: !!it.folder
+                });
+            }
+            url = data['@odata.nextLink'] || null;
+        }
+        return { ok: true, archivos };
+    } catch (e: any) {
+        return { ok: false, error: e?.message || String(e) };
+    }
+}
+
 /** Archivos grandes: sesion de carga, pedazos de 5 MB. */
 async function subirEnPedazos(drive: string, ruta: string, nombre: string, contenido: Buffer): Promise<ResultadoSubida> {
     const token = await obtenerToken();
