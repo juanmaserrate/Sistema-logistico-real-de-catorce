@@ -10725,6 +10725,45 @@ app.get('/api/admin/gps-huerfano', async (req: any, res: any) => {
     }
 });
 
+/** Por donde anduvo el celular de un usuario de la app en un dia pasado, este
+ *  o no en un viaje. Los historiales de la Torre llegan a 24-72 h; esto lee
+ *  cualquier dia que el GPS todavia guarde. Uno cada `cada` segundos (60 por
+ *  defecto). Solo lee.
+ *  GET /api/admin/gps-del-dia?key=...&fecha=AAAA-MM-DD&usuario=R16[&cada=60] */
+app.get('/api/admin/gps-del-dia', async (req: any, res: any) => {
+    if (req.query.key !== 'r14-basestop-2026') return res.status(403).json({ error: 'Forbidden' });
+    try {
+        const ymd = String(req.query.fecha || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return res.status(400).json({ error: 'Falta fecha=AAAA-MM-DD' });
+        const usuario = String(req.query.usuario || '').trim();
+        if (!usuario) return res.status(400).json({ error: 'Falta usuario (el de la app, ej. R16)' });
+        const u = await prisma.user.findFirst({
+            where: { username: { equals: usuario, mode: 'insensitive' } },
+            select: { id: true, username: true, fullName: true }
+        });
+        if (!u) return res.status(404).json({ error: 'No existe ese usuario' });
+        const cada = Math.max(5, Number(req.query.cada) || 60) * 1000;
+        const desde = new Date(`${ymd}T03:00:00.000Z`), hasta = new Date(desde.getTime() + 24 * 3600_000);
+        const pts = await prisma.deviceLocation.findMany({
+            where: { driverId: u.id, timestamp: { gte: desde, lt: hasta } },
+            orderBy: { timestamp: 'asc' },
+            select: { deviceId: true, routeId: true, latitude: true, longitude: true, speed: true, accuracy: true, timestamp: true }
+        });
+        const puntos: any[] = [];
+        let ult = 0, rutaAnt: any = undefined;
+        for (const p of pts) {
+            const t = p.timestamp.getTime();
+            // Siempre se guarda el primero de cada recorrido, para ver los cortes
+            if (t - ult < cada && p.routeId === rutaAnt) continue;
+            ult = t; rutaAnt = p.routeId;
+            puntos.push([p.latitude, p.longitude, p.timestamp.toISOString(), p.routeId, p.speed ?? null, p.deviceId]);
+        }
+        res.json({ fecha: ymd, usuario: u.username, nombre: u.fullName, total: pts.length, puntos });
+    } catch (e: any) {
+        res.status(500).json({ error: e?.message || 'Error' });
+    }
+});
+
 /** Vuelve a crear viajes borrados por error, con su MISMO numero, su ruta y
  *  sus paradas (con las horas que se pudieron reconstruir). Si se pasa la
  *  ruta vieja del GPS, le devuelve sus puntos al recorrido nuevo.
