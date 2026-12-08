@@ -290,6 +290,10 @@ async function filasViajesDe(prisma: Prisma, where: any, conPadres = false) {
             'Unidades del viaje': '',
             'Reparto de horas': ''
         };
+        // Minutos enteros, redondeados igual que la pantalla ("REAL 4 h 35 min").
+        // El Excel de viajes muestra la duracion en horas:minutos con esto; las
+        // 'Duracion horas' (decimales) quedan para la Torre y la dinamica.
+        fila._minutos = minutosEntre(r?.actualStartTime || t.startedAt, r?.actualEndTime || t.completedAt);
 
         // ── Un viaje que reparte para varias unidades sale en varias filas ──
         const unidades = unidadesDeTexto(t.businessUnit);
@@ -320,12 +324,16 @@ async function filasViajesDe(prisma: Prisma, where: any, conPadres = false) {
             ...unidades
         ])];
 
-        const partes = claves.map((u) => {
+        // Los minutos de las partes suman EXACTO los del viaje (si no, en el
+        // Excel 2:53 + 1:43 da 4:36 y el viaje dice 4:35).
+        const minutosDeParte = repartirMinutos(fila._minutos, claves.map((u) => reparto.horas[u] || 0));
+        const partes = claves.map((u, i) => {
             const horas = reparto.horas[u] || 0;
             const parte = horasTotales > 0 ? horas / horasTotales : 1 / claves.length;
             const mias = deLaUnidad(u);
             return {
                 ...fila,
+                _minutos: minutosDeParte[i],
                 'Unidad de negocio': u,
                 'Duracion real': hmDeHoras(horas),
                 'Duracion horas': redondear2(horas),
@@ -344,6 +352,26 @@ async function filasViajesDe(prisma: Prisma, where: any, conPadres = false) {
         // La fila del viaje entero va primero y sus partes cuelgan de ella.
         return [{ ...fila, _tipo: 'padre', 'Reparto de horas': reparto.metodo }, ...partes];
     });
+}
+
+/** Minutos enteros entre dos horarios (null si falta alguno o no avanza). */
+function minutosEntre(desde: Date | null | undefined, hasta: Date | null | undefined): number | null {
+    if (!desde || !hasta) return null;
+    const min = Math.round((new Date(hasta).getTime() - new Date(desde).getTime()) / 60000);
+    return min > 0 ? min : null;
+}
+
+/** Reparte `total` minutos en proporcion a `pesos`, en enteros que suman
+ *  exactamente `total` (a los restos mas grandes les toca el minuto que sobra). */
+export function repartirMinutos(total: number | null, pesos: number[]): (number | null)[] {
+    if (!total || !pesos.length) return pesos.map(() => null);
+    const suma = pesos.reduce((a, p) => a + Math.max(p, 0), 0);
+    const exactos = pesos.map((p) => suma > 0 ? total * Math.max(p, 0) / suma : total / pesos.length);
+    const enteros = exactos.map(Math.floor);
+    let faltan = total - enteros.reduce((a, n) => a + n, 0);
+    const orden = exactos.map((x, i) => ({ i, resto: x - Math.floor(x) })).sort((a, b) => b.resto - a.resto);
+    for (const o of orden) { if (faltan <= 0) break; enteros[o.i]++; faltan--; }
+    return enteros.map((n) => n > 0 ? n : null);
 }
 
 /** Horas decimales a "5:30", para la columna Duracion real de las filas
@@ -620,8 +648,11 @@ export type ArchivoReporte = { nombre: string; hoja: string; filas: any[]; buffe
 
 /** Un Excel de una sola hoja. Sin filas vacias arriba ni nada raro. */
 function aExcel(hoja: string, filas: any[], columnas: string[]): Buffer {
-    const ws = filas.length
-        ? XLSX.utils.json_to_sheet(filas, { header: columnas, cellDates: true })
+    // json_to_sheet agrega al final toda clave que no este en `columnas`:
+    // `_minutos` es solo para el Excel de viajes de la web, no para la Torre.
+    const limpias = filas.map(({ _minutos, ...f }: any) => f);
+    const ws = limpias.length
+        ? XLSX.utils.json_to_sheet(limpias, { header: columnas, cellDates: true })
         : XLSX.utils.aoa_to_sheet([columnas]);
     ws['!cols'] = columnas.map((c) => ({ wch: Math.min(Math.max(c.length + 2, 10), 34) }));
     const wb = XLSX.utils.book_new();

@@ -113,6 +113,39 @@ function estilosDeLaFila(hoja: string, fila: number): Record<number, number> {
 
 type Celda = { valor: any; estilo: number };
 
+/** Minutos de la fila: los exactos que manda reporteTorre (redondeados como
+ *  la pantalla) o, si no vienen, los que salen de las horas con decimales. */
+function minutosDe(f: any): number | null {
+    if (Number.isFinite(f?._minutos) && f._minutos > 0) return f._minutos;
+    const h = Number(f?.['Duracion horas']);
+    return h > 0 ? Math.round(h * 60) : null;
+}
+
+/** Para Excel una hora es 1/24 de dia: con el formato [h]:mm, 275 min = 4:35. */
+const diaDeMinutos = (min: number) => min / 1440;
+
+/** Agrega a la plantilla el formato "[h]:mm" (los corchetes dejan pasar de 24 h
+ *  en los totales) copiando el estilo de `base`. Devuelve el numero de estilo. */
+function agregarEstiloHoras(zip: Record<string, Uint8Array>, dec: TextDecoder, enc: TextEncoder, base: number): number {
+    let s = dec.decode(zip['xl/styles.xml']);
+    const ids = [...s.matchAll(/numFmtId="(\d+)"/g)].map((m) => Number(m[1]));
+    const id = Math.max(163, ...ids) + 1;
+    const fmt = `<numFmt numFmtId="${id}" formatCode="[h]:mm"/>`;
+    s = /<numFmts count="\d+">/.test(s)
+        ? s.replace(/<numFmts count="(\d+)">/, (_m, n) => `<numFmts count="${Number(n) + 1}">`).replace('</numFmts>', `${fmt}</numFmts>`)
+        : s.replace('<fonts', `<numFmts count="1">${fmt}</numFmts><fonts`);
+    const bloque = s.match(/<cellXfs count="(\d+)">([\s\S]*?)<\/cellXfs>/);
+    if (!bloque) throw new Error('La plantilla no tiene cellXfs');
+    const xfs = bloque[2].match(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g) || [];
+    const modelo = xfs[base] ?? xfs[0] ?? '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>';
+    let nuevo = modelo.replace(/numFmtId="\d+"/, `numFmtId="${id}"`);
+    if (!/applyNumberFormat=/.test(nuevo)) nuevo = nuevo.replace('<xf ', '<xf applyNumberFormat="1" ');
+    const indice = xfs.length;
+    s = s.replace(bloque[0], `<cellXfs count="${indice + 1}">${bloque[2]}${nuevo}</cellXfs>`);
+    zip['xl/styles.xml'] = enc.encode(s);
+    return indice;
+}
+
 function celdaXml(fila: number, columna: number, c: Celda): string {
     const ref = `${letra(columna)}${fila}`;
     const { valor, estilo } = c;
@@ -153,19 +186,25 @@ export const COLUMNAS_CONTRATO = [
  * El formato de cada columna sale de la fila de ejemplo de «Viajes» buscando
  * la columna por NOMBRE: aca el orden es otro.
  */
-function armarHojaDeContrato(filas: any[], estilos: Record<number, number>, estiloComun: number, estiloTitulo: number): string {
-    return armarHojaPlana(filas.filter((f: any) => f._tipo !== 'hijo'), estilos, estiloComun, estiloTitulo);
+function armarHojaDeContrato(filas: any[], estilos: Record<number, number>, estiloComun: number, estiloTitulo: number, estiloHoras: number): string {
+    return armarHojaPlana(filas.filter((f: any) => f._tipo !== 'hijo'), estilos, estiloComun, estiloTitulo, estiloHoras);
 }
 
-/** Una fila por cada elemento de `viajes`, con las columnas de COLUMNAS_CONTRATO. */
-function armarHojaPlana(viajes: any[], estilos: Record<number, number>, estiloComun: number, estiloTitulo: number): string {
+/** Una fila por cada elemento de `viajes`, con las columnas de COLUMNAS_CONTRATO.
+ *  La duracion va en horas:minutos (4:35), como en la pantalla: en decimales
+ *  (4,59) se leia como 4 h 59 min (dic 2026). */
+function armarHojaPlana(viajes: any[], estilos: Record<number, number>, estiloComun: number, estiloTitulo: number, estiloHoras: number): string {
     const ultima = letra(COLUMNAS_CONTRATO.length);
     const rango = `A1:${ultima}${Math.max(viajes.length + 1, 2)}`;
     const estiloDe = (nombre: string) => estilos[COLUMNAS_LIBRO.indexOf(nombre) + 1] ?? estiloComun;
+    const celda = (f: any, nombre: string): Celda => {
+        if (nombre !== 'Duracion horas') return { valor: f[nombre], estilo: estiloDe(nombre) };
+        const min = minutosDe(f);
+        return { valor: min ? diaDeMinutos(min) : '', estilo: estiloHoras };
+    };
 
     const encabezado = filaXml(1, COLUMNAS_CONTRATO.map((n) => ({ valor: n, estilo: estiloTitulo })));
-    const cuerpo = viajes.map((f, i) =>
-        filaXml(i + 2, COLUMNAS_CONTRATO.map((nombre) => ({ valor: f[nombre], estilo: estiloDe(nombre) }))));
+    const cuerpo = viajes.map((f, i) => filaXml(i + 2, COLUMNAS_CONTRATO.map((nombre) => celda(f, nombre))));
 
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
@@ -196,13 +235,15 @@ const COLUMNAS_HORAS = [
  *  (REPOSICION · ALMIRANTE BROWN, · LANUS...), igual que en esa tabla; las
  *  que tienen unidad propia (REPOSICION SAE BROWN...) van con su nombre. */
 function armarHojaHoras(filas: any[], estiloEntero: number, estiloDecimal: number, estiloComun: number, estiloTitulo: number): string {
+    // Se suma en minutos enteros y se escribe en horas:minutos (estiloDecimal
+    // es el formato [h]:mm): asi el total es la suma exacta de lo que se ve.
     type Acum = { viajes: number; horas: number };
     type Linea = { propio: Acum; terc: Acum; total: Acum };
     const nueva = (): Linea => ({ propio: { viajes: 0, horas: 0 }, terc: { viajes: 0, horas: 0 }, total: { viajes: 0, horas: 0 } });
     const meses = new Map<string, { orden: number; unidades: Map<string, Linea>; total: Linea }>();
 
     for (const f of filas) {
-        const horas = Number(f['Duracion horas']);
+        const horas = minutosDe(f) || 0;   // en minutos
         if (!(horas > 0)) continue;
         const mes = String(f['Mes'] || '') || 'SIN FECHA';
         const fecha = f['Fecha'] ? new Date(f['Fecha']).getTime() : 0;
@@ -225,13 +266,12 @@ function armarHojaHoras(filas: any[], estiloEntero: number, estiloDecimal: numbe
         }
     }
 
-    const dos = (n: number) => Math.round(n * 100) / 100;
     const celdas = (mes: string, unidad: string, l: Linea, estiloTexto: number) => {
         const c: { valor: any; estilo: number }[] = [{ valor: mes, estilo: estiloTexto }, { valor: unidad, estilo: estiloTexto }];
         for (const a of [l.propio, l.terc, l.total]) {
             c.push({ valor: a.viajes || '', estilo: estiloEntero });
-            c.push({ valor: a.viajes ? dos(a.horas) : '', estilo: estiloDecimal });
-            c.push({ valor: a.viajes ? dos(a.horas / a.viajes) : '', estilo: estiloDecimal });
+            c.push({ valor: a.viajes ? diaDeMinutos(a.horas) : '', estilo: estiloDecimal });
+            c.push({ valor: a.viajes ? diaDeMinutos(Math.round(a.horas / a.viajes)) : '', estilo: estiloDecimal });
         }
         return c;
     };
@@ -304,7 +344,8 @@ export function resumenHorasPorPersona(viajes: any[]): { choferes: HorasDePerson
     };
     let sinHoras = 0, conHoras = 0;
     for (const f of viajes) {
-        const horas = Number(f['Duracion horas']);
+        // De los minutos enteros (los de la pantalla), no de las horas con dos decimales
+        const horas = (minutosDe(f) || 0) / 60;
         if (!(horas > 0)) { sinHoras++; continue; }
         conHoras++;
         const contrato = String(f['Contrato'] || '').trim();
@@ -342,13 +383,15 @@ function armarHojaPersonas(viajes: any[], estiloEntero: number, estiloDecimal: n
         if (fecha && fecha < m.orden) m.orden = fecha;
         m.viajes.push(f);
     }
-    const dos = (n: number) => Math.round(n * 100) / 100;
+    // Las horas llegan con dos decimales; se vuelven minutos enteros (los
+    // originales lo son) y se escriben en horas:minutos (estiloDecimal = [h]:mm).
+    const min = (h: number) => Math.round(h * 60);
     const linea = (mes: string, puesto: string, persona: string, a: { viajes: number; propio: number; terc: number }, estiloTexto: number) => [
         { valor: mes, estilo: estiloTexto }, { valor: puesto, estilo: estiloTexto }, { valor: persona, estilo: estiloTexto },
         { valor: a.viajes, estilo: estiloEntero },
-        { valor: dos(a.propio), estilo: estiloDecimal },
-        { valor: puesto.startsWith('Chofer') ? '' : dos(a.terc), estilo: estiloDecimal },
-        { valor: dos(a.propio + a.terc), estilo: estiloDecimal }
+        { valor: diaDeMinutos(a.propio), estilo: estiloDecimal },
+        { valor: puesto.startsWith('Chofer') ? '' : diaDeMinutos(a.terc), estilo: estiloDecimal },
+        { valor: diaDeMinutos(a.propio + a.terc), estilo: estiloDecimal }
     ];
     const filasXml: string[] = [filaXml(1, COLUMNAS_PERSONAS.map((n) => ({ valor: n, estilo: estiloTitulo })))];
     let nro = 2;
@@ -357,8 +400,9 @@ function armarHojaPersonas(viajes: any[], estiloEntero: number, estiloDecimal: n
         for (const [puesto, personas] of [['Chofer propio', r.choferes], ['Auxiliar', r.auxiliares]] as [string, HorasDePersona[]][]) {
             const total = { viajes: 0, propio: 0, terc: 0 };
             for (const a of personas) {
-                filasXml.push(filaXml(nro++, linea(mes, puesto, a.nombre, a, estiloComun)));
-                total.viajes += a.viajes; total.propio += a.propio; total.terc += a.terc;
+                const m = { viajes: a.viajes, propio: min(a.propio), terc: min(a.terc) };
+                filasXml.push(filaXml(nro++, linea(mes, puesto, a.nombre, m, estiloComun)));
+                total.viajes += m.viajes; total.propio += m.propio; total.terc += m.terc;
             }
             if (personas.length) filasXml.push(filaXml(nro++, linea(mes, puesto, puesto === 'Auxiliar' ? 'TOTAL AUXILIARES' : 'TOTAL CHOFERES PROPIOS', total, estiloTitulo)));
         }
@@ -369,7 +413,7 @@ function armarHojaPersonas(viajes: any[], estiloEntero: number, estiloDecimal: n
     }
     nro++;
     filasXml.push(filaXml(nro++, [{ valor: 'Cada persona suma la duracion completa de cada viaje en que fue (de la salida a la llegada al deposito). '
-        + 'Un viaje de 7 h con 3 auxiliares son 7 h para cada uno y 21 h de auxiliares. Horas en decimales: 7,50 = 7 h 30 min.', estilo: estiloComun }]));
+        + 'Un viaje de 7 h con 3 auxiliares son 7 h para cada uno y 21 h de auxiliares. Horas en horas:minutos: 7:30 = 7 h 30 min.', estilo: estiloComun }]));
 
     const ultima = letra(COLUMNAS_PERSONAS.length);
     const rango = `A1:${ultima}${Math.max(nro - 3, 2)}`;
@@ -565,25 +609,28 @@ export function armarLibroViajes(filas: any[], titulo?: string, analisis?: FilaC
     // ── Hojas "Propios" y "Tercerizados" ───────────────────────────────────
     // Una fila por viaje: el viaje entero, como se ve en planificacion.
     const estiloTitulo = estilosDeLaFila(hoja, 1)[1] ?? estiloComun;
+    const estiloDeColumna = (nombre: string) => estilos[COLUMNAS_LIBRO.indexOf(nombre) + 1] ?? estiloComun;
+    // Horas:minutos en las hojas que se leen. La oculta «Base dinámica» sigue en
+    // horas con decimales: es lo que suma la dinamica.
+    const estiloHoras = agregarEstiloHoras(zip as any, dec, enc, estiloDeColumna('Duracion horas'));
     // La «Viajes» visible: las mismas filas que suma la dinamica (un viaje de
     // dos unidades va en dos filas, cada una con su parte), con el orden nuevo.
-    zip[HOJA_VIAJES_VISIBLE.archivo] = enc.encode(armarHojaPlana(soloPartes, estilos, estiloComun, estiloTitulo));
+    zip[HOJA_VIAJES_VISIBLE.archivo] = enc.encode(armarHojaPlana(soloPartes, estilos, estiloComun, estiloTitulo, estiloHoras));
     for (const h of HOJAS_POR_CONTRATO) {
         const suyas = filas.filter((f: any) =>
             String(f['Contrato'] || '').trim().toLowerCase() === h.contrato);
-        zip[h.archivo] = enc.encode(armarHojaDeContrato(suyas, estilos, estiloComun, estiloTitulo));
+        zip[h.archivo] = enc.encode(armarHojaDeContrato(suyas, estilos, estiloComun, estiloTitulo, estiloHoras));
     }
     // ── Hoja "Horas promedio" ──────────────────────────────────────────────
     // Sale de las mismas filas que la «Viajes» visible (las partes de cada viaje).
-    const estiloDeColumna = (nombre: string) => estilos[COLUMNAS_LIBRO.indexOf(nombre) + 1] ?? estiloComun;
     zip[HOJA_HORAS.archivo] = enc.encode(armarHojaHoras(
-        soloPartes, estiloDeColumna('Paradas planificadas'), estiloDeColumna('Duracion horas'), estiloComun, estiloTitulo));
+        soloPartes, estiloDeColumna('Paradas planificadas'), estiloHoras, estiloComun, estiloTitulo));
     // ── Hoja "Horas por persona" ───────────────────────────────────────────
     // Una fila por viaje (como «Propios» y «Tercerizados»): con las partes, un
     // viaje de dos unidades le sumaria sus horas dos veces a cada persona.
     zip[HOJA_PERSONAS.archivo] = enc.encode(armarHojaPersonas(
         filas.filter((f: any) => f._tipo !== 'hijo'),
-        estiloDeColumna('Paradas planificadas'), estiloDeColumna('Duracion horas'), estiloComun, estiloTitulo));
+        estiloDeColumna('Paradas planificadas'), estiloHoras, estiloComun, estiloTitulo));
     registrarHojas(zip as any, dec, enc);
 
     // ── Titulo del resumen ─────────────────────────────────────────────────
