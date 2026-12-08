@@ -178,16 +178,16 @@ export const COLUMNAS_CONTRATO = [
 ];
 
 /**
- * Una hoja con los viajes de un tipo de contrato: UNA fila por viaje, el viaje
- * entero como se ve en planificacion. Antes colgaban debajo sus partes por
- * unidad de negocio con el +/- de Excel; se saco a pedido (nov 2026). Las
- * partes siguen en «Viajes», que es donde las suma la dinamica.
+ * Una hoja con los viajes de un tipo de contrato, dividida por unidad de
+ * negocio igual que «Viajes»: un viaje que reparte para dos unidades va en dos
+ * filas, cada una con sus horas, paradas, km y costo (dic 2026, a pedido; en
+ * nov habia quedado una fila por viaje entero).
  *
  * El formato de cada columna sale de la fila de ejemplo de «Viajes» buscando
  * la columna por NOMBRE: aca el orden es otro.
  */
 function armarHojaDeContrato(filas: any[], estilos: Record<number, number>, estiloComun: number, estiloTitulo: number, estiloHoras: number): string {
-    return armarHojaPlana(filas.filter((f: any) => f._tipo !== 'hijo'), estilos, estiloComun, estiloTitulo, estiloHoras);
+    return armarHojaPlana(filas.filter((f: any) => f._tipo !== 'padre'), estilos, estiloComun, estiloTitulo, estiloHoras);
 }
 
 /** Una fila por cada elemento de `viajes`, con las columnas de COLUMNAS_CONTRATO.
@@ -607,7 +607,7 @@ export function armarLibroViajes(filas: any[], titulo?: string, analisis?: FilaC
     }
 
     // ── Hojas "Propios" y "Tercerizados" ───────────────────────────────────
-    // Una fila por viaje: el viaje entero, como se ve en planificacion.
+    // Divididas por unidad de negocio, igual que «Viajes».
     const estiloTitulo = estilosDeLaFila(hoja, 1)[1] ?? estiloComun;
     const estiloDeColumna = (nombre: string) => estilos[COLUMNAS_LIBRO.indexOf(nombre) + 1] ?? estiloComun;
     // Horas:minutos en las hojas que se leen. La oculta «Base dinámica» sigue en
@@ -626,7 +626,7 @@ export function armarLibroViajes(filas: any[], titulo?: string, analisis?: FilaC
     zip[HOJA_HORAS.archivo] = enc.encode(armarHojaHoras(
         soloPartes, estiloDeColumna('Paradas planificadas'), estiloHoras, estiloComun, estiloTitulo));
     // ── Hoja "Horas por persona" ───────────────────────────────────────────
-    // Una fila por viaje (como «Propios» y «Tercerizados»): con las partes, un
+    // Una fila por viaje entero: con las partes, un
     // viaje de dos unidades le sumaria sus horas dos veces a cada persona.
     zip[HOJA_PERSONAS.archivo] = enc.encode(armarHojaPersonas(
         filas.filter((f: any) => f._tipo !== 'hijo'),
