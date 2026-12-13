@@ -458,7 +458,7 @@
    Claudio trabaja acelera y le salen rayitas de viento. Al lado de cada
    respuesta queda quieto, para que la conversacion no se llene de cosas
    moviendose. (La barra de arriba tiene su copia en planificacion.css.) */
-.r14a-orbe{position:relative;flex:none;width:34px;height:34px;border-radius:50%;overflow:hidden;isolation:isolate;box-shadow:0 6px 16px rgba(69,30,187,.28);background:linear-gradient(140deg,#7c5cf0 0%,#5d3fd3 48%,#3a179e 100%)}
+.r14a-orbe{display:block;position:relative;flex:none;width:34px;height:34px;border-radius:50%;overflow:hidden;isolation:isolate;box-shadow:0 6px 16px rgba(69,30,187,.28);background:linear-gradient(140deg,#7c5cf0 0%,#5d3fd3 48%,#3a179e 100%)}
 .r14a-orbe::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 30% 20%,rgba(255,255,255,.32),rgba(255,255,255,0) 52%);pointer-events:none}
 .r14a-orbe-chico{width:28px;height:28px;box-shadow:0 4px 10px rgba(69,30,187,.22)}
 .r14a-orbe-grande{width:76px;height:76px;box-shadow:0 20px 44px rgba(69,30,187,.30)}
