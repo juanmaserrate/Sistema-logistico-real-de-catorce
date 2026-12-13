@@ -68,6 +68,7 @@ import type {
 import { herramientaPorNombre, todasLasHerramientas } from './registro';
 import { contextoDelTurno, sistema } from './prompt';
 import { recortar } from './util';
+import { costoDeRespuesta } from './precios';
 
 /** Llama al modelo: devuelve el Message final (content, stop_reason, usage).
  *  `alTexto` recibe el texto a medida que llega. Se inyecta en pruebas. */
@@ -762,7 +763,8 @@ export async function ejecutarTurno(op: {
             // La consola se cerro o fallo: el turno sigue igual.
         }
     };
-    const uso = { entrada: 0, salida: 0, cacheLeido: 0 };
+    // costoUsd: lo que costo el turno en dolares (todas las llamadas a la IA)
+    const uso = { entrada: 0, salida: 0, cacheLeido: 0, costoUsd: 0 };
     const conf = configuracionAsistente();
 
     if (turnosEnCurso.has(ctx.sesionId)) {
@@ -826,6 +828,8 @@ export async function ejecutarTurno(op: {
             visible?: string | null;
             tokensEntrada?: number | null;
             tokensSalida?: number | null;
+            costoUsd?: number | null;
+            modelo?: string | null;
         }): Promise<void> => {
             const copia = { ...m, contenido: clonar(m.contenido) };
             await almacen.agregarMensaje(ctx.sesionId, copia);
@@ -852,6 +856,8 @@ export async function ejecutarTurno(op: {
         let avisoLargo = false;
         let huboTexto = false;
         let ultimaLetra = '\n';
+        // Lo que ya se cobro y todavia no quedo guardado con una respuesta
+        let costoSinGuardar = 0;
 
         for (let vuelta = 1; ; vuelta++) {
             if (signal && signal.aborted) return 'cancelado';
@@ -904,6 +910,13 @@ export async function ejecutarTurno(op: {
             }
 
             const usage = respuesta && respuesta.usage;
+            // Lo que costo esta llamada, en dolares. Se avisa en vivo (la consola
+            // va sumando) y se guarda con la respuesta. Si la respuesta no se
+            // guarda (rechazo, vacia), su costo pasa a la proxima que se guarde.
+            const costo = costoDeRespuesta(respuesta, conf.modelo);
+            uso.costoUsd += costo.usd;
+            costoSinGuardar += costo.usd;
+            emitir({ tipo: 'costo', usd: uso.costoUsd, ultimo: costo.usd, modelo: costo.modelo });
             uso.entrada += (Number(usage && usage.input_tokens) || 0) + (Number(usage && usage.cache_creation_input_tokens) || 0);
             uso.salida += Number(usage && usage.output_tokens) || 0;
             uso.cacheLeido += Number(usage && usage.cache_read_input_tokens) || 0;
@@ -938,7 +951,10 @@ export async function ejecutarTurno(op: {
                 visible: textoVisible(contenido),
                 tokensEntrada: tokens || null,
                 tokensSalida: Number(usage && usage.output_tokens) || null,
+                costoUsd: costoSinGuardar,
+                modelo: costo.modelo,
             });
+            costoSinGuardar = 0;
 
             if (!pedidos.length) {
                 if (stop === 'pause_turn') continue;   // el modelo pidio seguir: se vuelve a llamar igual

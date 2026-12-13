@@ -251,6 +251,23 @@ export function registrarRutasAsistente(
         enviar(res, 200, datos);
     });
 
+    // ── Lo gastado en la IA, en dolares: hoy y el mes (la persona y todos) y,
+    //    si se pide, el de una conversacion de la persona ──
+    app.get(BASE + '/gasto', requireAuth, soloOficina, async (req: any, res: any) => {
+        try {
+            const usuario = usuarioDe(req);
+            let sesionId: string | null = String((req.query && req.query.sesionId) || '').trim() || null;
+            if (sesionId) {
+                const s = await almacen.obtenerSesion(sesionId);
+                if (!s || !esDeLaPersona(s, usuario)) sesionId = null;
+            }
+            enviar(res, 200, await almacen.gasto(usuario, sesionId));
+        } catch (e) {
+            console.error('[asistente] gasto:', paraElLog(e));
+            fallar(res, 500, 'No pude calcular lo gastado. ' + mensajeDeError(e));
+        }
+    });
+
     // ── Conversaciones de la persona, la mas reciente primero ──
     app.get(BASE + '/sesiones', requireAuth, soloOficina, async (req: any, res: any) => {
         try {

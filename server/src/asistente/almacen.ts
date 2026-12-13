@@ -67,6 +67,8 @@ interface FilaMensaje {
     visible: string | null;
     tokensEntrada: number | null;
     tokensSalida: number | null;
+    costoUsd?: number | null;
+    modelo?: string | null;
     creadoEn: Date;
     usuarioId: string | null;
     usuario: string | null;
@@ -205,6 +207,17 @@ function estadoLeido(estado: string): EstadoPropuesta {
 /** Al leer: si el riesgo guardado es raro, se toma como 'alto' (lo mas prudente). */
 function riesgoLeido(riesgo: any): 'bajo' | 'medio' | 'alto' {
     return RIESGOS.indexOf(riesgo) >= 0 ? riesgo : 'alto';
+}
+
+/** El dia 1 del mes en curso, medianoche de Buenos Aires. */
+function inicioDelMesBuenosAires(ahora: Date = new Date()): Date {
+    return new Date(diaBuenosAires(ahora).slice(0, 7) + '-01T00:00:00-03:00');
+}
+
+/** Un costo para guardar: numero finito y no negativo, o null. */
+function costoONull(v: any): number | null {
+    const x = Number(v);
+    return v !== null && v !== undefined && Number.isFinite(x) && x >= 0 ? x : null;
 }
 
 /** Medianoche de hoy en Buenos Aires (UTC-3, sin horario de verano). */
@@ -433,6 +446,8 @@ export function crearAlmacenPrisma(prisma: PrismaClient): AlmacenAsistente {
             const visible = textoONull(m.visible);
             const tokensEntrada = enteroONull(m.tokensEntrada);
             const tokensSalida = enteroONull(m.tokensSalida);
+            const costoUsd = costoONull(m.costoUsd);
+            const modelo = textoONull(m.modelo);
             try {
                 await conReintentos(() => prisma.$transaction(async (tx) => {
                     // 1) Se toca la sesion: mueve la fecha de actualizacion y deja la
@@ -453,7 +468,7 @@ export function crearAlmacenPrisma(prisma: PrismaClient): AlmacenAsistente {
                     await tx.asistenteMensaje.create({
                         data: {
                             sesionId: String(sesionId), orden, rol, contenido, visible,
-                            tokensEntrada, tokensSalida,
+                            tokensEntrada, tokensSalida, costoUsd, modelo,
                             usuarioId: sesion.usuarioId, usuario: sesion.usuario,
                         },
                     });
@@ -462,6 +477,24 @@ export function crearAlmacenPrisma(prisma: PrismaClient): AlmacenAsistente {
                 if (e && e.code === 'P2025') throw new Error('No existe la sesion ' + sesionId);
                 throw e;
             }
+        },
+
+        async gasto(usuario, sesionId) {
+            const hoy = inicioDelDiaBuenosAires();
+            const mes = inicioDelMesBuenosAires();
+            const suma = async (where: any): Promise<number> => {
+                const r = await prisma.asistenteMensaje.aggregate({ where: { ...where, costoUsd: { not: null } }, _sum: { costoUsd: true } });
+                return Number(r._sum.costoUsd) || 0;
+            };
+            const persona = filtroDePersona(usuario);
+            const [hoyVos, mesVos, hoyTodos, mesTodos, conversacion] = await Promise.all([
+                suma({ ...persona, creadoEn: { gte: hoy } }),
+                suma({ ...persona, creadoEn: { gte: mes } }),
+                suma({ creadoEn: { gte: hoy } }),
+                suma({ creadoEn: { gte: mes } }),
+                sesionId ? suma({ sesionId: String(sesionId) }) : Promise.resolve(null),
+            ]);
+            return { hoyVos, mesVos, hoyTodos, mesTodos, conversacion };
         },
 
         async mensajesDeHoy(usuario) {
@@ -642,12 +675,32 @@ export function crearAlmacenMemoria(): AlmacenAsistente {
                 visible: textoONull(m.visible),
                 tokensEntrada: enteroONull(m.tokensEntrada),
                 tokensSalida: enteroONull(m.tokensSalida),
+                costoUsd: costoONull(m.costoUsd),
+                modelo: textoONull(m.modelo),
                 creadoEn: momento,
                 usuarioId: sesion.usuarioId,
                 usuario: sesion.usuario,
             });
             mensajes.set(sesion.id, lista);
             sesion.actualizadaEn = momento;
+        },
+
+        async gasto(usuario, sesionId) {
+            const hoy = inicioDelDiaBuenosAires().getTime();
+            const mes = inicioDelMesBuenosAires().getTime();
+            const g = { hoyVos: 0, mesVos: 0, hoyTodos: 0, mesTodos: 0, conversacion: sesionId ? 0 : null as number | null };
+            mensajes.forEach((lista, idSesion) => {
+                for (const f of lista) {
+                    const c = Number(f.costoUsd) || 0;
+                    if (!c) continue;
+                    const t = f.creadoEn.getTime();
+                    const mia = esDeLaPersona(f, usuario);
+                    if (t >= hoy) { g.hoyTodos += c; if (mia) g.hoyVos += c; }
+                    if (t >= mes) { g.mesTodos += c; if (mia) g.mesVos += c; }
+                    if (sesionId && idSesion === String(sesionId)) g.conversacion = (g.conversacion || 0) + c;
+                }
+            });
+            return g;
         },
 
         async mensajesDeHoy(usuario) {

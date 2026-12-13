@@ -155,7 +155,9 @@ export type EventoConsola =
     | { tipo: 'propuesta'; propuesta: PropuestaPublica }
     | { tipo: 'aviso'; texto: string }
     | { tipo: 'error'; texto: string }
-    | { tipo: 'fin'; motivo: string; uso?: { entrada: number; salida: number; cacheLeido: number } };
+    /** Lo que va costando el turno en dolares (usd = acumulado, ultimo = la llamada recien hecha) */
+    | { tipo: 'costo'; usd: number; ultimo: number; modelo: string | null }
+    | { tipo: 'fin'; motivo: string; uso?: { entrada: number; salida: number; cacheLeido: number; costoUsd?: number } };
 
 export type RolMensaje = 'user' | 'assistant' | 'system';
 
@@ -165,6 +167,16 @@ export interface SesionResumen {
     usuario: string;
     creadaEn: string;
     actualizadaEn: string;
+}
+
+/** Lo gastado en la IA, en dolares. */
+export interface GastoAsistente {
+    hoyVos: number;
+    mesVos: number;
+    hoyTodos: number;
+    mesTodos: number;
+    /** De la conversacion pedida (null si no se pidio) */
+    conversacion: number | null;
 }
 
 /** Donde se guardan sesiones, mensajes y propuestas (Prisma en produccion,
@@ -183,9 +195,14 @@ export interface AlmacenAsistente {
         visible?: string | null;
         tokensEntrada?: number | null;
         tokensSalida?: number | null;
+        costoUsd?: number | null;
+        modelo?: string | null;
     }): Promise<void>;
     /** mensajes rol user de hoy (Buenos Aires), para el limite diario */
     mensajesDeHoy(usuario: UsuarioAsistente): Promise<number>;
+    /** Lo gastado en dolares: de la persona hoy y en el mes, de todos hoy y
+     *  en el mes, y de una conversacion si se pasa su id. */
+    gasto(usuario: UsuarioAsistente, sesionId?: string | null): Promise<GastoAsistente>;
     guardarPropuesta(p: Propuesta): Promise<void>;
     obtenerPropuesta(id: string): Promise<Propuesta | null>;
     actualizarPropuesta(id: string, cambios: {

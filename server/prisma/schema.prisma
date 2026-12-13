@@ -729,6 +729,11 @@ model AsistenteMensaje {
   visible       String?
   tokensEntrada Int?
   tokensSalida  Int?
+  /// Lo que costo esta respuesta de la IA, en dolares (precios de precios.ts).
+  /// Solo en los mensajes del asistente; null en los de antes de 13-dic-2026.
+  costoUsd      Float?
+  /// El modelo que contesto (con fallbacks puede no ser el pedido)
+  modelo        String?
   creadoEn      DateTime        @default(now())
   /// quien lo escribio (para el limite diario de mensajes por persona)
   usuarioId     String?

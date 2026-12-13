@@ -924,7 +924,15 @@ async function parteAgente(): Promise<void> {
     esperar('cada herramienta_fin viene despues de su herramienta', ordenBien);
     const textoTotal = textoDeEventos(col.eventos);
     esperar('el texto llega en vivo a la consola', textoTotal.indexOf('Miro el viaje.') >= 0 && textoTotal.indexOf('El viaje #9434 esta cerrado: 4:35.') >= 0, textoTotal);
-    esperar('el uso suma las 3 vueltas', !!fin1 && igual(fin1.uso, { entrada: 330, salida: 60, cacheLeido: 150 }), fin1 && fin1.uso);
+    esperar('el uso suma las 3 vueltas', !!fin1 && igual({ entrada: fin1.uso.entrada, salida: fin1.uso.salida, cacheLeido: fin1.uso.cacheLeido }, { entrada: 330, salida: 60, cacheLeido: 150 }), fin1 && fin1.uso);
+    {
+        // El costo en dolares: un aviso por llamada a la IA, y el ultimo es el total del turno
+        const costos = col.eventos.filter((e: any) => e.tipo === 'costo');
+        const ultimo: any = costos[costos.length - 1];
+        esperar('el costo en dolares se avisa en vivo (uno por vuelta) y suma lo del turno',
+            costos.length === 3 && !!fin1 && fin1.uso.costoUsd > 0 && !!ultimo && Math.abs(ultimo.usd - fin1.uso.costoUsd) < 1e-12,
+            { costos, uso: fin1 && fin1.uso });
+    }
 
     // Lo que vio el "modelo" en cada vuelta
     const res2 = g.llamadas.length > 1 ? g.llamadas[1].messages[g.llamadas[1].messages.length - 1] : null;
