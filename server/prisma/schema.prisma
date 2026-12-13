@@ -693,3 +693,77 @@ model CrateMovement {
   @@index([motivo, fecha])
   @@index([confirmado, motivo])
 }
+
+// ───────────── Asistente IA de viajes (src/asistente/) ─────────────
+
+/// Una conversacion de la consola del Asistente IA de viajes.
+/// Cada persona ve las suyas. El titulo sale del primer pedido.
+model AsistenteSesion {
+  id            String               @id @default(uuid())
+  /// User.id de quien la abrio (null si no se sabe)
+  usuarioId     String?
+  /// nombre visible de quien la abrio
+  usuario       String
+  titulo        String?
+  creadaEn      DateTime             @default(now())
+  actualizadaEn DateTime             @updatedAt
+  mensajes      AsistenteMensaje[]
+  propuestas    AsistentePropuesta[]
+
+  @@index([usuarioId, actualizadaEn])
+}
+
+/// Cada mensaje de una conversacion del asistente, en orden.
+/// `contenido` guarda los bloques tal cual los devolvio o recibio el modelo
+/// (texto, herramientas, resultados, thinking) en JSON, para poder retomar.
+/// `visible` es lo que se le muestra a la persona en la consola.
+model AsistenteMensaje {
+  id            String          @id @default(uuid())
+  sesionId      String
+  sesion        AsistenteSesion @relation(fields: [sesionId], references: [id], onDelete: Cascade)
+  orden         Int
+  /// user | assistant | system
+  rol           String
+  /// JSON de los bloques tal cual (incluidos thinking)
+  contenido     String
+  visible       String?
+  tokensEntrada Int?
+  tokensSalida  Int?
+  creadoEn      DateTime        @default(now())
+  /// quien lo escribio (para el limite diario de mensajes por persona)
+  usuarioId     String?
+  usuario       String?
+
+  @@index([sesionId, orden])
+  @@index([usuarioId, creadoEn])
+}
+
+/// Un cambio que el asistente PROPONE y que solo se aplica cuando una persona
+/// toca "Aplicar" en la consola. El modelo nunca lo aplica solo.
+/// `huella` es una foto de como estaban los viajes al proponer: si cambiaron
+/// antes de aplicar, la propuesta no se aplica (hay que pedirla de nuevo).
+model AsistentePropuesta {
+  id          String          @id @default(uuid())
+  sesionId    String
+  sesion      AsistenteSesion @relation(fields: [sesionId], references: [id], onDelete: Cascade)
+  creadaPor   String
+  titulo      String
+  resumen     String
+  /// JSON: viajes, cambios, efectoPlata, riesgo, requiereTexto
+  datos       String
+  /// JSON: los pasos (endpoint + cuerpo) que se corren al aplicar
+  plan        String
+  huella      String
+  /// JSON: lo que devolvio la simulacion (dryRun), si hubo
+  simulacion  String?
+  /// pendiente | aplicada | descartada | vencida | fallida
+  estado      String          @default("pendiente")
+  resultado   String?
+  aplicadaPor String?
+  creadaEn    DateTime        @default(now())
+  venceEn     DateTime
+  aplicadaEn  DateTime?
+
+  @@index([sesionId])
+  @@index([estado])
+}

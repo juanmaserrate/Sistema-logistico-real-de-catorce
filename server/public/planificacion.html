@@ -42,6 +42,8 @@
     <script src="/js/r14-utils.js"></script>
     <script src="/js/r14-notifications.js?v=20261105"></script>
     <script src="/js/r14-motion.js?v=20261105"></script>
+    <!-- Asistente IA de viajes: pinta la consola dentro de #asistente-root -->
+    <script src="/js/r14-asistente.js?v=20261213" defer></script>
 </head>
 <body class="flex h-screen overflow-hidden flex-col">
 
@@ -174,6 +176,7 @@
                             <a href="#incidents" id="btn-incidents" class="nav-menu-item" role="menuitem"><i data-lucide="alert-triangle"></i> <span>Incidencias</span><span id="incidents-badge" class="nav-menu-badge hidden">0</span></a>
                             <a href="#audit" id="btn-audit" class="nav-menu-item" role="menuitem"><i data-lucide="shield-check"></i> <span>Auditoría</span></a>
                             <a href="#historial" id="btn-historial" class="nav-menu-item" role="menuitem"><i data-lucide="history"></i> <span>Historial</span></a>
+                            <a href="#asistente" id="btn-asistente" class="nav-menu-item" role="menuitem"><i data-lucide="bot"></i> <span>Asistente IA</span></a>
                         </div>
                     </div>
                     <div class="nav-menu" id="nav-menu-configuracion" data-menu="configuracion">
@@ -590,6 +593,20 @@
                         </div>
                     </div>
                 </div>
+            </div>
+
+            <!-- VIEW: ASISTENTE IA DE VIAJES. La consola la pinta /js/r14-asistente.js
+                 dentro de #asistente-root. Lo que propone el asistente solo se
+                 aplica cuando la persona toca "Aplicar" en la consola. -->
+            <div id="view-asistente" class="hidden view-animate space-y-4">
+                <div class="card-dark px-6 py-4 flex items-center gap-3">
+                    <i data-lucide="bot" class="w-5 h-5 text-indigo-600 shrink-0"></i>
+                    <div class="min-w-0">
+                        <h3 class="text-lg font-bold text-[#1B2559] leading-tight">Asistente IA de viajes</h3>
+                        <p class="text-xs text-[#A3AED0] font-medium">Pedile en castellano que revise viajes, horarios y pagos. Te muestra lo que encuentra y te propone cambios: nada se toca hasta que tocás "Aplicar".</p>
+                    </div>
+                </div>
+                <div id="asistente-root" class="min-w-0" style="height: calc(100vh - 15rem); min-height: 420px;"></div>
             </div>
 
             <!-- VIEW: PROBLEMAS DE CARGA Y COSTEO -->
@@ -5164,12 +5181,13 @@
 
         // ─── ACCESS CONTROL / LOGIN ─────────────────────────────────────────────
         const ACCESS_PROFILES = {
-            SUPERADMIN: ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','costs','fleet-costs','tarifas','budget','presupuesto','fleets','routes','users','ajustes','control-carga','employees','salaries','schools','reports','incidents','audit','historial'],
-            TRAFICO: ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','fleet-costs','tarifas','budget','presupuesto','fleets','routes','users','ajustes','employees','schools','reports','incidents','historial'],
-            RRHH: ['salaries','employees'],
-            ADMINISTRACION: ['weekly','payments','dashboard','tarifas','budget','presupuesto','salaries','schools','reports'],
+            SUPERADMIN: ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','costs','fleet-costs','tarifas','budget','presupuesto','fleets','routes','users','ajustes','control-carga','employees','salaries','schools','reports','incidents','audit','historial','asistente'],
+            TRAFICO: ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','fleet-costs','tarifas','budget','presupuesto','fleets','routes','users','ajustes','employees','schools','reports','incidents','historial','asistente'],
+            RRHH: ['salaries','employees','asistente'],
+            ADMINISTRACION: ['weekly','payments','dashboard','tarifas','budget','presupuesto','salaries','schools','reports','asistente'],
             // Recepcion, controladores: entran, cuentan cajones y nada mas.
-            STOCK: ['stock-cajones']
+            // (El Asistente IA lo tienen todos: pedido de juanma, dic 2026.)
+            STOCK: ['stock-cajones','asistente']
         };
 
         const USER_PROFILES = {
@@ -5213,15 +5231,26 @@
             if (currentUserModules.includes('maintenance') && !currentUserModules.includes('fleet-costs')) {
                 currentUserModules = [...currentUserModules, 'fleet-costs'];
             }
+            // El Asistente IA lo usan TODOS los que entran (decision de juanma,
+            // dic 2026), aunque el perfil guardado en Usuarios no lo nombre. Va
+            // al final para no cambiar la pantalla con la que arranca cada uno.
+            // Con la lista vacia no se agrega: vacia quiere decir "sin
+            // restriccion" en showSection, y sumarlo lo dejaria viendo solo esto.
+            if (currentUserModules.length > 0 && !currentUserModules.includes('asistente')) {
+                currentUserModules = [...currentUserModules, 'asistente'];
+            }
 
             // Hide/show nav buttons based on access
-            const allSections = ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','costs','fleet-costs','tarifas','budget','presupuesto','fleets','routes','users','ajustes','control-carga','employees','salaries','schools','reports','incidents','audit','historial'];
+            const allSections = ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','costs','fleet-costs','tarifas','budget','presupuesto','fleets','routes','users','ajustes','control-carga','employees','salaries','schools','reports','incidents','audit','historial','asistente'];
             allSections.forEach(sec => {
                 const btn = document.getElementById('btn-' + sec);
                 if (btn) {
                     btn.style.display = currentUserModules.includes(sec) ? '' : 'none';
                 }
             });
+            // El boton del Asistente se ve siempre (tambien con la lista vacia)
+            const btnAsistente = document.getElementById('btn-asistente');
+            if (btnAsistente) btnAsistente.style.display = '';
             // Unidades de negocio no es una pantalla, es una ventana, asi que no
             // entra en el bucle de arriba. La ve quien tiene Ajustes (de donde se
             // abria antes) o el permiso propio "Unidades de negocio", que se da
@@ -5457,10 +5486,10 @@
             // permiso sigue existiendo porque hay perfiles guardados que lo nombran.
             'salaries': 'Salarios (sin pantalla)',
             'schools': 'Clientes', 'reports': 'Reportes', 'incidents': 'Incidencias',
-            'audit': 'Auditoría', 'historial': 'Historial'
+            'audit': 'Auditoría', 'historial': 'Historial', 'asistente': 'Asistente IA'
         };
 
-        const ALL_MODULES = ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','costs','fleet-costs','tarifas','budget','fleets','routes','users','ajustes','unidades-negocio','control-carga','employees','salaries','schools','reports','incidents','audit','historial'];
+        const ALL_MODULES = ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','costs','fleet-costs','tarifas','budget','fleets','routes','users','ajustes','unidades-negocio','control-carga','employees','salaries','schools','reports','incidents','audit','historial','asistente'];
 
         function renderProfileAssignments() {
             const tbody = document.getElementById('profile-assignments-body');
@@ -5487,8 +5516,10 @@
                 return `<tr>
                     <td class="px-4 py-3 text-sm font-bold text-[#1B2559] sticky left-0 bg-white z-10">${user}${isHardcoded ? ' <span class="text-[9px] font-black text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded-lg ml-1">FIJO</span>' : ''}</td>
                     ${ALL_MODULES.map(m => {
-                        const checked = userModules.includes(m);
-                        const disabled = isHardcoded;
+                        // El Asistente IA lo tienen todos siempre (ver applyAccessControl):
+                        // el casillero se muestra tildado y no se puede sacar.
+                        const checked = m === 'asistente' || userModules.includes(m);
+                        const disabled = isHardcoded || m === 'asistente';
                         return `<td class="px-2 py-3 text-center">
                             <input type="checkbox" data-user="${user}" data-module="${m}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}
                                 onchange="toggleUserModule('${user}','${m}',this.checked)"
@@ -5730,6 +5761,13 @@
             if(id === 'control-carga') { prepararFechasControlDeCarga(); cargarControlDeCarga(); }
             if(id === 'audit') loadAuditLog();
             if(id === 'historial') loadHistorial();
+            // La consola del Asistente IA la arma /js/r14-asistente.js. Ese script
+            // va con defer: si se entra directo a #asistente antes de que cargue,
+            // se abre apenas termina de cargar la pagina.
+            if (id === 'asistente') {
+                if (window.R14Asistente) window.R14Asistente.abrir();
+                else document.addEventListener('DOMContentLoaded', () => window.R14Asistente && window.R14Asistente.abrir(), { once: true });
+            }
             // Mostrar/ocultar la barra flotante de resultado de Presupuestar
             const fb = document.getElementById('bud-floating-bar');
             if (fb) fb.style.display = (id === 'budget') ? 'block' : 'none';

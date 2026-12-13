@@ -37,6 +37,7 @@ import { completarHorasDelViaje, completarHorasAlCerrar, barrerViajesSinHoras } 
 import { ralearGpsViejo, ralearVentana, GPS_SEGUNDOS_RALEO } from './gpsRaleo';
 import { rutasDeLosPuntos, reasignarGpsDeRutas } from './gpsDeViaje';
 import { corregirSalidaDelViaje } from './salidaReal';
+import { registrarRutasAsistente } from './asistente/rutas';
 import { createServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
@@ -215,6 +216,9 @@ const trackingLimiter = rateLimit({
 // se quedan sin reportar la señal.
 app.use('/api/', (req: any, res: any, next: any) => {
     if (req.path === '/v1/tracking/location' || req.path === '/v1/tracking/lote') return next();
+    // El Asistente IA llama a este mismo servidor por 127.0.0.1 (src/asistente/puenteAdmin.ts):
+    // sin esto todos sus usuarios compartian un solo cupo. Desde afuera nunca llega por loopback.
+    if (req.headers['x-r14-asistente'] === '1' && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(String(req.socket?.remoteAddress || ''))) return next();
     return generalLimiter(req, res, next);
 });
 
@@ -301,9 +305,12 @@ app.get('/planificacion', (_req, res) => {
 });
 
 app.use((req, res, next) => {
-    console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+    console.log(`[${new Date().toISOString()}] ${req.method} ${String(req.url).replace(/([?&]key=)[^&]*/g, '$1***')}`);
     next();
 });
+
+// Asistente IA de viajes (/api/v1/asistente/*): todo pide sesion; ver src/asistente/rutas.ts
+registrarRutasAsistente(app, { prisma, requireAuth });
 
 // ── Audit Log Helper ─────────────────────────────────────────────────────────
 async function logAction(
