@@ -705,6 +705,8 @@ model AsistenteSesion {
   /// nombre visible de quien la abrio
   usuario       String
   titulo        String?
+  /// Fijada arriba en la lista de Claudio (la ven todos). null = no fijada.
+  fijadaEn      DateTime?
   creadaEn      DateTime             @default(now())
   actualizadaEn DateTime             @updatedAt
   mensajes      AsistenteMensaje[]

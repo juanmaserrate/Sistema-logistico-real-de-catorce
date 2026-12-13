@@ -53,6 +53,7 @@ interface FilaSesion {
     usuarioId: string | null;
     usuario: string;
     titulo: string | null;
+    fijadaEn?: Date | null;
     creadaEn: Date;
     actualizadaEn: Date;
 }
@@ -245,7 +246,17 @@ function sesionAResumen(f: FilaSesion): SesionResumen {
         usuario: f.usuario,
         creadaEn: iso(f.creadaEn),
         actualizadaEn: iso(f.actualizadaEn),
+        fijadaEn: f.fijadaEn ? iso(f.fijadaEn) : null,
+        usuarioId: f.usuarioId,
     };
+}
+
+/** Las fijadas primero (la ultima fijada arriba); despues, la ultima tocada. */
+function ordenDeLista(a: FilaSesion, b: FilaSesion): number {
+    const fa = a.fijadaEn ? a.fijadaEn.getTime() : 0;
+    const fb = b.fijadaEn ? b.fijadaEn.getTime() : 0;
+    if (fa || fb) return fb - fa;
+    return b.actualizadaEn.getTime() - a.actualizadaEn.getTime() || b.creadaEn.getTime() - a.creadaEn.getTime();
 }
 
 /** Los datos guardados de una propuesta (viajes, cambios, etc.), siempre como objeto. */
@@ -412,12 +423,32 @@ export function crearAlmacenPrisma(prisma: PrismaClient): AlmacenAsistente {
             return f ? { ...sesionAResumen(f), usuarioId: f.usuarioId } : null;
         },
 
+        async listarTodas(limite) {
+            const tope = Math.min(Math.max(Number(limite) || 200, 1), 500);
+            // Las fijadas van siempre, aunque sean viejas
+            const [fijadas, ultimas] = await Promise.all([
+                prisma.asistenteSesion.findMany({ where: { fijadaEn: { not: null } }, orderBy: { fijadaEn: 'desc' } }),
+                prisma.asistenteSesion.findMany({ where: { fijadaEn: null }, orderBy: [{ actualizadaEn: 'desc' }, { creadaEn: 'desc' }], take: tope }),
+            ]);
+            return [...fijadas, ...ultimas].map(sesionAResumen);
+        },
+
         async renombrarSesion(id, titulo) {
             const r = await prisma.asistenteSesion.updateMany({
                 where: { id: String(id) },
                 data: { titulo: limpiarTitulo(titulo) },
             });
             if (r.count === 0) throw new Error('No existe la sesion ' + id);
+        },
+
+        async fijarSesion(id, fijada) {
+            const f = await prisma.asistenteSesion.findUnique({ where: { id: String(id) }, select: { actualizadaEn: true } });
+            if (!f) throw new Error('No existe la sesion ' + id);
+            // actualizadaEn explicita: si no, @updatedAt la moveria y la conversacion saltaria en la lista
+            await prisma.asistenteSesion.update({
+                where: { id: String(id) },
+                data: { fijadaEn: fijada ? new Date() : null, actualizadaEn: f.actualizadaEn },
+            });
         },
 
         async mensajesParaApi(sesionId) {
@@ -487,14 +518,15 @@ export function crearAlmacenPrisma(prisma: PrismaClient): AlmacenAsistente {
                 return Number(r._sum.costoUsd) || 0;
             };
             const persona = filtroDePersona(usuario);
-            const [hoyVos, mesVos, hoyTodos, mesTodos, conversacion] = await Promise.all([
+            const [hoyVos, mesVos, hoyTodos, mesTodos, total, conversacion] = await Promise.all([
                 suma({ ...persona, creadoEn: { gte: hoy } }),
                 suma({ ...persona, creadoEn: { gte: mes } }),
                 suma({ creadoEn: { gte: hoy } }),
                 suma({ creadoEn: { gte: mes } }),
+                suma({}),
                 sesionId ? suma({ sesionId: String(sesionId) }) : Promise.resolve(null),
             ]);
-            return { hoyVos, mesVos, hoyTodos, mesTodos, conversacion };
+            return { hoyVos, mesVos, hoyTodos, mesTodos, total, conversacion };
         },
 
         async mensajesDeHoy(usuario) {
@@ -640,11 +672,26 @@ export function crearAlmacenMemoria(): AlmacenAsistente {
             return f ? { ...sesionAResumen(f), usuarioId: f.usuarioId } : null;
         },
 
+        async listarTodas(limite) {
+            const tope = Math.min(Math.max(Number(limite) || 200, 1), 500);
+            const lista: FilaSesion[] = [];
+            sesiones.forEach((f) => lista.push(f));
+            const fijadas = lista.filter((f) => f.fijadaEn).sort(ordenDeLista);
+            const resto = lista.filter((f) => !f.fijadaEn).sort(ordenDeLista).slice(0, tope);
+            return [...fijadas, ...resto].map(sesionAResumen);
+        },
+
         async renombrarSesion(id, titulo) {
             const f = sesiones.get(String(id));
             if (!f) throw new Error('No existe la sesion ' + id);
             f.titulo = limpiarTitulo(titulo);
             f.actualizadaEn = ahora();   // en Prisma, @updatedAt tambien se mueve
+        },
+
+        async fijarSesion(id, fijada) {
+            const f = sesiones.get(String(id));
+            if (!f) throw new Error('No existe la sesion ' + id);
+            f.fijadaEn = fijada ? ahora() : null;
         },
 
         async mensajesParaApi(sesionId) {
@@ -688,13 +735,14 @@ export function crearAlmacenMemoria(): AlmacenAsistente {
         async gasto(usuario, sesionId) {
             const hoy = inicioDelDiaBuenosAires().getTime();
             const mes = inicioDelMesBuenosAires().getTime();
-            const g = { hoyVos: 0, mesVos: 0, hoyTodos: 0, mesTodos: 0, conversacion: sesionId ? 0 : null as number | null };
+            const g = { hoyVos: 0, mesVos: 0, hoyTodos: 0, mesTodos: 0, total: 0, conversacion: sesionId ? 0 : null as number | null };
             mensajes.forEach((lista, idSesion) => {
                 for (const f of lista) {
                     const c = Number(f.costoUsd) || 0;
                     if (!c) continue;
                     const t = f.creadoEn.getTime();
                     const mia = esDeLaPersona(f, usuario);
+                    g.total += c;
                     if (t >= hoy) { g.hoyTodos += c; if (mia) g.hoyVos += c; }
                     if (t >= mes) { g.mesTodos += c; if (mia) g.mesVos += c; }
                     if (sesionId && idSesion === String(sesionId)) g.conversacion = (g.conversacion || 0) + c;

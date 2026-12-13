@@ -34,7 +34,7 @@
          Plan gratuito: 50k cargas de mapa/mes. -->
     <script src="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.js"></script>
     <link href="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.css" rel="stylesheet">
-    <link rel="stylesheet" href="/css/planificacion.css?v=20261113">
+    <link rel="stylesheet" href="/css/planificacion.css?v=20261213b">
     <!-- Capa de movimiento: solo COMO aparecen las cosas, nada de colores ni
          tamanos. Sacando estas dos lineas (y el script de abajo) el sistema
          queda exactamente como estaba. -->
@@ -43,7 +43,7 @@
     <script src="/js/r14-notifications.js?v=20261105"></script>
     <script src="/js/r14-motion.js?v=20261105"></script>
     <!-- Asistente IA de viajes: pinta la consola dentro de #asistente-root -->
-    <script src="/js/r14-asistente.js?v=20261213c" defer></script>
+    <script src="/js/r14-asistente.js?v=20261213e" defer></script>
 </head>
 <body class="flex h-screen overflow-hidden flex-col">
 
@@ -176,7 +176,6 @@
                             <a href="#incidents" id="btn-incidents" class="nav-menu-item" role="menuitem"><i data-lucide="alert-triangle"></i> <span>Incidencias</span><span id="incidents-badge" class="nav-menu-badge hidden">0</span></a>
                             <a href="#audit" id="btn-audit" class="nav-menu-item" role="menuitem"><i data-lucide="shield-check"></i> <span>Auditoría</span></a>
                             <a href="#historial" id="btn-historial" class="nav-menu-item" role="menuitem"><i data-lucide="history"></i> <span>Historial</span></a>
-                            <a href="#asistente" id="btn-asistente" class="nav-menu-item" role="menuitem"><i data-lucide="bot"></i> <span>Asistente IA</span></a>
                         </div>
                     </div>
                     <div class="nav-menu" id="nav-menu-configuracion" data-menu="configuracion">
@@ -188,6 +187,8 @@
                             <a href="#control-carga" id="btn-control-carga" class="nav-menu-item" role="menuitem"><i data-lucide="clipboard-check"></i> <span>Problemas de carga y costeo</span><span id="control-carga-badge" class="nav-menu-badge hidden">0</span></a>
                         </div>
                     </div>
+                    <!-- Claudio: el asistente IA, modulo propio (no esta adentro de un menu) -->
+                    <a href="#asistente" id="btn-asistente" class="nav-menu-btn nav-claudio" title="Claudio, el asistente IA de viajes"><span class="nav-claudio-orbe" aria-hidden="true"></span><span>Claudio</span></a>
                 </nav>
                 <div class="flex items-center gap-1 shrink-0">
                     <button type="button" id="btn-refrescar" onclick="refrescarPantalla()" title="Actualizar los datos de esta pantalla"
@@ -598,15 +599,8 @@
             <!-- VIEW: ASISTENTE IA DE VIAJES. La consola la pinta /js/r14-asistente.js
                  dentro de #asistente-root. Lo que propone el asistente solo se
                  aplica cuando la persona toca "Aplicar" en la consola. -->
-            <div id="view-asistente" class="hidden view-animate space-y-4">
-                <div class="card-dark px-6 py-4 flex items-center gap-3">
-                    <i data-lucide="bot" class="w-5 h-5 text-indigo-600 shrink-0"></i>
-                    <div class="min-w-0">
-                        <h3 class="text-lg font-bold text-[#1B2559] leading-tight">Asistente IA de viajes</h3>
-                        <p class="text-xs text-[#A3AED0] font-medium">Pedile en castellano que revise viajes, horarios y pagos. Te muestra lo que encuentra y te propone cambios: nada se toca hasta que tocás "Aplicar".</p>
-                    </div>
-                </div>
-                <div id="asistente-root" class="min-w-0" style="height: calc(100vh - 15rem); min-height: 420px;"></div>
+            <div id="view-asistente" class="hidden view-animate">
+                <div id="asistente-root" class="min-w-0" style="height: calc(100vh - 10.5rem); min-height: 460px;"></div>
             </div>
 
             <!-- VIEW: PROBLEMAS DE CARGA Y COSTEO -->
@@ -5486,7 +5480,7 @@
             // permiso sigue existiendo porque hay perfiles guardados que lo nombran.
             'salaries': 'Salarios (sin pantalla)',
             'schools': 'Clientes', 'reports': 'Reportes', 'incidents': 'Incidencias',
-            'audit': 'Auditoría', 'historial': 'Historial', 'asistente': 'Asistente IA'
+            'audit': 'Auditoría', 'historial': 'Historial', 'asistente': 'Claudio'
         };
 
         const ALL_MODULES = ['control','drivers-status','crates','crates-sim','stock-cajones','hdr','weekly','payments','dashboard','costs','fleet-costs','tarifas','budget','fleets','routes','users','ajustes','unidades-negocio','control-carga','employees','salaries','schools','reports','incidents','audit','historial','asistente'];

@@ -60,9 +60,16 @@
         inicioTurno: 0,
         etiquetaPensando: 'pensando…',
         arrastres: 0,
-        gasto: null,             // lo que devuelve /gasto (dolares), null = no se sabe
+        gasto: null,             // { total } en dolares, null = no se sabe
         costoTurno: 0,           // dolares del pedido en curso (llega en vivo)
         avatarPuesto: false,     // el orbe ya se mostro en este turno
+        lista: [],               // las conversaciones de todos (la barra lateral)
+        filtro: 'todas',         // todas | mias
+        busqueda: '',
+        soloLectura: false,      // la conversacion abierta es de otra persona
+        duenio: null,            // nombre de quien la abrio
+        editandoLista: false,    // cambiando un nombre: no se redibuja la lista
+        refresco: null,          // el reloj que trae novedades
     };
     const ui = {};
 
@@ -364,87 +371,136 @@
     }
 
     // ─────────────────────────────── Estilos ───────────────────────────────
-    // Con los colores y letras de la pagina (sus variables de planificacion.css):
-    // asi tambien queda bien en modo oscuro. Todo lo que se mueve usa transform
-    // y opacidad, dura menos de 300 ms (salvo el orbe, que es ambiente) y se
+    // Claudio: una app adentro de la pagina, al estilo de Claude de escritorio.
+    // Usa los colores y letras de la pagina (sus variables de planificacion.css),
+    // asi tambien queda bien en modo oscuro. Lo que se mueve usa transform y
+    // opacidad, dura menos de 300 ms (salvo el orbe, que es ambiente) y se
     // apaga si el sistema pide menos movimiento.
 
     function inyectarCss() {
         if (document.getElementById('r14a-estilos')) return;
         const css = `
 .r14a{--a-pri:var(--primary,#451ebb);--a-pri2:var(--primary-container,#5d3fd3);--a-suave:var(--primary-soft,rgba(69,30,187,.08));--a-tinte:var(--primary-tint,#ede8fc);
- --a-fondo:var(--surface,#f8f9fc);--a-tarjeta:var(--surface-container-lowest,#fff);--a-gris:var(--surface-container-low,#f2f3f6);--a-gris2:var(--surface-container,#ecedf0);
+ --a-fondo:var(--surface,#f8f9fc);--a-tarjeta:var(--surface-container-lowest,#fff);--a-gris:var(--surface-container-low,#f2f3f6);--a-gris2:var(--surface-container,#ecedf0);--a-gris3:var(--surface-container-high,#e6e7ea);
  --a-texto:var(--on-surface,#191c1e);--a-texto2:var(--on-surface-variant,#43474e);--a-tenue:var(--on-surface-muted,#6b7280);--a-titulo:#1B2559;--a-rotulo:#A3AED0;
  --a-ok:var(--success,#059669);--a-ambar:var(--warning,#d97706);--a-rojo:var(--danger,#e11d48);--a-sombra:var(--whisper,0 8px 24px rgba(25,28,30,.06));
- --a-curva:cubic-bezier(.23,1,.32,1);--a-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
- box-sizing:border-box;position:relative;display:flex;flex-direction:column;height:calc(100vh - 170px);height:calc(100dvh - 170px);min-height:420px;
- background:var(--a-tarjeta);color:var(--a-texto);border-radius:var(--radius-card,1.5rem);box-shadow:var(--a-sombra);overflow:hidden;
- font-family:Inter,system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;text-align:left}
+ --a-curva:cubic-bezier(.23,1,.32,1);--a-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--a-lado:284px;
+ box-sizing:border-box;position:relative;display:grid;grid-template-columns:var(--a-lado) minmax(0,1fr);transition:grid-template-columns .3s var(--a-curva);
+ height:calc(100vh - 150px);height:calc(100dvh - 150px);min-height:460px;background:var(--a-tarjeta);color:var(--a-texto);
+ border-radius:var(--radius-card,1.5rem);box-shadow:var(--a-sombra);overflow:hidden;font-family:Inter,system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;text-align:left}
 [data-theme="dark"] .r14a{--a-titulo:var(--on-surface,#e2e5e9);--a-rotulo:var(--on-surface-variant,#8b8f96)}
 .r14a.r14a-llena{height:100%;min-height:0}
+.r14a.r14a-sin-lado{--a-lado:0px}
 .r14a *{box-sizing:border-box}
 .r14a button{font-family:inherit}
-/* ── Cabecera ── */
-.r14a-cab{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--a-gris2)}
-.r14a-cab-txt{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;line-height:1.25}
-.r14a-marca{font-family:Manrope,Inter,sans-serif;font-weight:800;font-size:15px;color:var(--a-titulo);display:flex;align-items:center;gap:8px;white-space:nowrap}
-.r14a-modelo{font-family:Inter,sans-serif;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--a-pri);background:var(--a-suave);border-radius:999px;padding:2px 8px}
-.r14a-titulo{font-size:12px;font-weight:600;color:var(--a-rotulo);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .18s}
-.r14a-acciones{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.r14a-btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;line-height:1;color:var(--a-titulo);background:var(--a-gris);border:0;border-radius:999px;padding:8px 13px;cursor:pointer;white-space:nowrap;transition:background-color .16s,color .16s,transform .16s var(--a-curva)}
-.r14a-btn svg{width:14px;height:14px;flex:none}
-@media (hover:hover){.r14a-btn:hover:not(:disabled){background:var(--a-tinte);color:var(--a-pri)}}
-.r14a-btn:active:not(:disabled){transform:scale(.97)}
-.r14a-btn:disabled{opacity:.45;cursor:not-allowed}
-.r14a-btn:focus-visible,.r14a-viaje:focus-visible,.r14a-item:focus-visible,.r14a-ejemplo:focus-visible,.r14a-enviar:focus-visible{outline:2px solid var(--a-pri);outline-offset:2px}
-/* ── El orbe (avatar del asistente) ── */
+.r14a [hidden]{display:none!important}
+/* ── Barra lateral ── */
+.r14a-lado{background:var(--a-gris);border-right:1px solid var(--a-gris2);min-width:0;overflow:hidden;position:relative;z-index:3}
+.r14a-lado-in{width:284px;height:100%;display:flex;flex-direction:column;transition:opacity .2s,transform .3s var(--a-curva)}
+.r14a-sin-lado .r14a-lado-in{opacity:0;transform:translateX(-14px);pointer-events:none}
+.r14a-lado-cab{display:flex;align-items:center;gap:10px;padding:16px 14px 12px 16px}
+.r14a-marca{flex:1;font-family:Manrope,Inter,sans-serif;font-weight:800;font-size:18px;letter-spacing:-.01em;color:var(--a-titulo)}
+.r14a-icono-btn{flex:none;width:32px;height:32px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:var(--a-tenue);cursor:pointer;transition:background-color .16s,color .16s,transform .16s var(--a-curva)}
+.r14a-icono-btn svg{width:17px;height:17px}
+@media (hover:hover){.r14a-icono-btn:hover:not(:disabled){background:var(--a-gris2);color:var(--a-titulo)}}
+.r14a-icono-btn:active:not(:disabled){transform:scale(.94)}
+.r14a-icono-btn:disabled{opacity:.35;cursor:default}
+.r14a-icono-btn.r14a-activo{color:var(--a-pri)}
+.r14a-nueva{margin:0 12px 10px;display:flex;align-items:center;gap:9px;padding:10px 14px;border:1px solid var(--a-gris2);border-radius:14px;background:var(--a-tarjeta);color:var(--a-titulo);font-size:13px;font-weight:700;cursor:pointer;box-shadow:var(--a-sombra);transition:transform .16s var(--a-curva),border-color .16s,box-shadow .2s}
+.r14a-nueva svg{width:16px;height:16px;color:var(--a-pri)}
+@media (hover:hover){.r14a-nueva:hover{border-color:var(--a-tinte);box-shadow:0 10px 24px rgba(69,30,187,.12)}}
+.r14a-nueva:active{transform:scale(.98)}
+.r14a-buscar{margin:0 12px 10px;display:flex;align-items:center;gap:8px;padding:0 12px;height:36px;border-radius:12px;background:var(--a-tarjeta);border:1px solid transparent;color:var(--a-tenue);transition:border-color .16s,box-shadow .16s}
+.r14a-buscar:focus-within{border-color:var(--a-pri);box-shadow:0 0 0 3px var(--a-suave)}
+.r14a-buscar svg{width:15px;height:15px;flex:none}
+.r14a-buscar input{flex:1;min-width:0;border:0;outline:none;background:transparent;font:inherit;font-size:13px;color:var(--a-texto)}
+.r14a-seg{position:relative;margin:0 12px 8px;display:grid;grid-template-columns:1fr 1fr;padding:3px;border-radius:11px;background:var(--a-gris2)}
+.r14a-seg button{position:relative;z-index:1;border:0;background:transparent;padding:6px 0;font-size:12px;font-weight:700;color:var(--a-tenue);cursor:pointer;border-radius:8px;transition:color .2s}
+.r14a-seg button.r14a-activo{color:var(--a-titulo)}
+.r14a-seg-pista{position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:8px;background:var(--a-tarjeta);box-shadow:0 2px 8px rgba(25,28,30,.08);transition:transform .28s var(--a-curva)}
+.r14a-seg[data-filtro="mias"] .r14a-seg-pista{transform:translateX(100%)}
+.r14a-lista{flex:1;overflow-y:auto;padding:2px 8px 10px;scrollbar-width:thin;scrollbar-color:var(--a-gris3) transparent}
+.r14a-grupo{padding:12px 8px 4px;font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--a-rotulo)}
+.r14a-conv{position:relative;display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;align-items:center;width:100%;padding:8px 8px 8px 8px;border:0;border-radius:12px;background:transparent;text-align:left;cursor:pointer;color:var(--a-texto);transition:background-color .16s}
+@media (hover:hover){.r14a-conv:hover{background:var(--a-gris2)}}
+.r14a-conv.r14a-activa{background:var(--a-tarjeta);box-shadow:0 4px 14px rgba(25,28,30,.07)}
+.r14a-conv.r14a-activa::before{content:"";position:absolute;left:-4px;top:10px;bottom:10px;width:3px;border-radius:3px;background:var(--a-pri);animation:r14a-barrita .28s var(--a-curva)}
+@keyframes r14a-barrita{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+.r14a-ava{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:10.5px;font-weight:800;letter-spacing:.02em}
+.r14a-conv-txt{min-width:0;display:flex;flex-direction:column;line-height:1.3;padding-right:46px}
+.r14a-conv-tit{font-size:13px;font-weight:600;color:var(--a-titulo);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r14a-conv-sub{font-size:11px;color:var(--a-tenue);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.r14a-conv-acc{position:absolute;right:6px;top:50%;display:flex;gap:2px;transform:translateY(-50%);opacity:0;transition:opacity .16s}
+.r14a-conv-acc .r14a-icono-btn{width:26px;height:26px;border-radius:8px}
+.r14a-conv-acc .r14a-icono-btn svg{width:14px;height:14px}
+@media (hover:hover){.r14a-conv:hover .r14a-conv-acc,.r14a-conv:focus-within .r14a-conv-acc{opacity:1}}
+@media (hover:none){.r14a-conv-acc{opacity:1}}
+.r14a-conv-pin{position:absolute;right:10px;top:50%;transform:translateY(-50%);color:var(--a-pri);display:grid;transition:opacity .16s}
+.r14a-conv-pin svg{width:13px;height:13px}
+@media (hover:hover){.r14a-conv:hover .r14a-conv-pin{opacity:0}}
+.r14a-conv-vivo{position:absolute;right:12px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--a-ok);box-shadow:0 0 0 0 rgba(5,150,105,.5);animation:r14a-vivo 1.4s ease-out infinite}
+@keyframes r14a-vivo{from{box-shadow:0 0 0 0 rgba(5,150,105,.45)}to{box-shadow:0 0 0 8px rgba(5,150,105,0)}}
+.r14a-conv-nueva{animation:r14a-desliza .32s var(--a-curva) both}
+@keyframes r14a-desliza{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:none}}
+.r14a-conv-input{width:100%;font:inherit;font-size:13px;font-weight:600;color:var(--a-titulo);background:var(--a-tarjeta);border:1px solid var(--a-pri);border-radius:8px;padding:2px 6px;outline:none;box-shadow:0 0 0 3px var(--a-suave)}
+.r14a-lista-vacia{padding:28px 12px;text-align:center;color:var(--a-tenue);font-size:12.5px}
+.r14a-total{position:relative;margin:8px 12px 12px;padding:12px 14px;border-radius:16px;background:linear-gradient(135deg,var(--a-tinte),var(--a-tarjeta));border:1px solid var(--a-gris2)}
+.r14a-total-rot{display:block;font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--a-rotulo)}
+.r14a-total-val{display:block;font-family:Manrope,Inter,sans-serif;font-size:22px;font-weight:800;color:var(--a-pri);font-variant-numeric:tabular-nums;line-height:1.25;transform-origin:left center}
+.r14a-total-sub{display:block;font-size:11px;color:var(--a-tenue)}
+.r14a-pop{animation:r14a-pop .32s var(--a-curva)}
+@keyframes r14a-pop{0%{transform:scale(1)}35%{transform:scale(1.06)}100%{transform:scale(1)}}
+.r14a-delta{position:absolute;right:12px;top:10px;font-size:11px;font-weight:800;color:var(--a-pri);background:var(--a-tarjeta);border-radius:999px;padding:1px 8px;box-shadow:0 4px 10px rgba(69,30,187,.15);pointer-events:none;animation:r14a-sube 1.15s var(--a-curva) forwards;font-variant-numeric:tabular-nums}
+@keyframes r14a-sube{0%{opacity:0;transform:translateY(8px) scale(.9)}18%{opacity:1;transform:translateY(0) scale(1)}70%{opacity:1}100%{opacity:0;transform:translateY(-14px) scale(.98)}}
+.r14a-velo{display:none}
+/* ── El orbe ── */
 .r14a-orbe{position:relative;flex:none;width:34px;height:34px;border-radius:50%;overflow:hidden;box-shadow:0 6px 16px rgba(69,30,187,.28);isolation:isolate}
 .r14a-orbe::before{content:"";position:absolute;inset:-30%;background:conic-gradient(from 0deg,#451ebb,#7c3aed,#22d3ee,#5d3fd3,#c026d3,#451ebb);animation:r14a-gira 14s linear infinite;will-change:transform}
 .r14a-orbe::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.85),rgba(255,255,255,0) 45%),radial-gradient(circle at 70% 80%,rgba(0,0,0,.18),rgba(0,0,0,0) 55%)}
 .r14a-trabajando .r14a-orbe::before{animation-duration:2.2s}
-.r14a-trabajando .r14a-cab .r14a-orbe{animation:r14a-respira 1.6s ease-in-out infinite}
+.r14a-trabajando .r14a-lado-cab .r14a-orbe{animation:r14a-respira 1.6s ease-in-out infinite}
 .r14a-orbe-chico{width:28px;height:28px;box-shadow:0 4px 10px rgba(69,30,187,.22)}
 .r14a-orbe-chico::before{animation-duration:9s}
-.r14a-orbe-grande{width:72px;height:72px;box-shadow:0 18px 40px rgba(69,30,187,.30)}
+.r14a-orbe-grande{width:76px;height:76px;box-shadow:0 20px 44px rgba(69,30,187,.30)}
 @keyframes r14a-gira{to{transform:rotate(360deg)}}
 @keyframes r14a-respira{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
-/* ── Lo gastado ── */
-.r14a-gasto{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:10px 18px 12px;border-bottom:1px solid var(--a-gris2)}
-.r14a-stat{position:relative;background:var(--a-gris);border-radius:14px;padding:8px 12px 9px;min-width:0}
-.r14a-stat-rot{display:block;font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--a-rotulo);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.r14a-stat-val{display:block;font-family:Manrope,Inter,sans-serif;font-size:18px;font-weight:800;color:var(--a-titulo);font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.3}
-.r14a-stat-sub{display:block;font-size:10.5px;color:var(--a-rotulo);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.r14a-stat-vivo{background:linear-gradient(135deg,var(--a-tinte),var(--a-gris))}
-.r14a-stat-vivo .r14a-stat-val{color:var(--a-pri)}
-.r14a-pop{animation:r14a-pop .32s var(--a-curva)}
-@keyframes r14a-pop{0%{transform:scale(1)}35%{transform:scale(1.06)}100%{transform:scale(1)}}
-.r14a-stat-val{transform-origin:left center}
-.r14a-delta{position:absolute;right:10px;top:7px;font-size:11px;font-weight:800;color:var(--a-pri);background:var(--a-tarjeta);border-radius:999px;padding:1px 7px;box-shadow:0 4px 10px rgba(69,30,187,.15);pointer-events:none;animation:r14a-sube 1.15s var(--a-curva) forwards;font-variant-numeric:tabular-nums}
-@keyframes r14a-sube{0%{opacity:0;transform:translateY(8px) scale(.9)}18%{opacity:1;transform:translateY(0) scale(1)}70%{opacity:1}100%{opacity:0;transform:translateY(-14px) scale(.98)}}
-.r14a-gasto-off .r14a-stat-val{color:var(--a-rotulo)}
+/* ── Principal ── */
+.r14a-principal{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--a-tarjeta)}
+.r14a-cab{display:flex;align-items:center;gap:8px;height:58px;padding:0 14px 0 16px;border-bottom:1px solid var(--a-gris2);flex:none}
+.r14a-abrir-lado{display:none}
+.r14a-sin-lado .r14a-abrir-lado{display:grid}
+.r14a-cab-tit{flex:1;min-width:0;display:flex;align-items:center;gap:10px}
+.r14a-titulo{min-width:0;max-width:100%;border:0;background:transparent;padding:4px 8px;margin-left:-8px;border-radius:9px;font-family:Manrope,Inter,sans-serif;font-size:15px;font-weight:800;color:var(--a-titulo);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text;transition:background-color .16s}
+@media (hover:hover){.r14a-titulo:hover:not(:disabled){background:var(--a-gris)}}
+.r14a-titulo:disabled{cursor:default}
+.r14a-titulo-input{flex:1;min-width:0;font-family:Manrope,Inter,sans-serif;font-size:15px;font-weight:800;color:var(--a-titulo);background:var(--a-tarjeta);border:1px solid var(--a-pri);border-radius:9px;padding:3px 8px;outline:none;box-shadow:0 0 0 3px var(--a-suave)}
+.r14a-duenio{flex:none;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--a-texto2);background:var(--a-gris);border-radius:999px;padding:3px 10px 3px 4px;white-space:nowrap;animation:r14a-entra .24s var(--a-curva) both}
+.r14a-duenio .r14a-ava{width:20px;height:20px;font-size:9px}
+.r14a-cab-tit .r14a-anim{animation:r14a-titulo-entra .26s var(--a-curva) both}
+@keyframes r14a-titulo-entra{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.r14a-pin-pop{animation:r14a-pin .4s var(--a-curva)}
+@keyframes r14a-pin{0%{transform:scale(1) rotate(0)}40%{transform:scale(1.25) rotate(-18deg)}100%{transform:scale(1) rotate(0)}}
 /* ── La conversacion ── */
-.r14a-pantalla{flex:1;overflow-y:auto;padding:18px 20px 12px;background:var(--a-fondo);overflow-wrap:anywhere;scrollbar-width:thin;scrollbar-color:var(--a-gris2) transparent}
+.r14a-pantalla{flex:1;overflow-y:auto;background:var(--a-tarjeta);overflow-wrap:anywhere;scrollbar-width:thin;scrollbar-color:var(--a-gris2) transparent}
 .r14a ::-webkit-scrollbar{width:8px;height:8px}.r14a ::-webkit-scrollbar-track{background:transparent}.r14a ::-webkit-scrollbar-thumb{background:var(--a-gris2);border-radius:8px}
+.r14a-col{max-width:840px;margin:0 auto;padding:22px 24px 14px}
+.r14a-col.r14a-cambia{animation:r14a-entra .28s var(--a-curva) both}
 .r14a-entra{animation:r14a-entra .26s var(--a-curva) both}
-.r14a-fila-ia,.r14a-pantalla>.r14a-linea,.r14a-pantalla>.r14a-resp{animation:r14a-entra .26s var(--a-curva) both}
 @keyframes r14a-entra{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.r14a-fila-ia,.r14a-col>.r14a-linea,.r14a-col>.r14a-resp{animation:r14a-entra .26s var(--a-curva) both}
 .r14a-linea{white-space:pre-wrap;margin:2px 0}
-.r14a-pantalla>.r14a-linea{margin:4px 0 4px 40px;font-size:13px}
+.r14a-col>.r14a-linea{margin:4px 0 4px 40px;font-size:13px}
 .r14a-tenue{color:var(--a-tenue)}
 .r14a-ok{color:var(--a-ok);font-weight:600}
 .r14a-mal{color:var(--a-rojo);font-weight:600}
-/* Lo que escribe la persona */
-.r14a-yo{display:flex;justify-content:flex-end;margin:18px 0 8px}
-.r14a-burbuja-yo{max-width:min(720px,82%);background:linear-gradient(135deg,var(--a-pri),var(--a-pri2));color:#fff;padding:10px 15px;border-radius:18px 18px 6px 18px;box-shadow:0 8px 20px rgba(69,30,187,.20);white-space:pre-wrap;animation:r14a-yo-entra .24s var(--a-curva) both;transform-origin:bottom right}
-.r14a-burbuja-yo code{background:rgba(255,255,255,.18);color:#fff;border-radius:5px;padding:0 4px}
-.r14a-burbuja-yo .r14a-viaje{color:#fff;background:rgba(255,255,255,.18)}
+.r14a-yo{display:flex;justify-content:flex-end;margin:20px 0 10px}
+.r14a-burbuja-yo{max-width:min(640px,82%);background:var(--a-tinte);color:var(--a-titulo);padding:10px 15px;border-radius:20px 20px 6px 20px;white-space:pre-wrap;animation:r14a-yo-entra .24s var(--a-curva) both;transform-origin:bottom right}
+.r14a-burbuja-yo code{background:rgba(255,255,255,.6);border-radius:5px;padding:0 4px}
 @keyframes r14a-yo-entra{from{opacity:0;transform:translateY(6px) scale(.97)}to{opacity:1;transform:none}}
-/* Lo que contesta el asistente */
-.r14a-fila-ia{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;margin:10px 0 6px;align-items:start}
+.r14a-fila-ia{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;margin:12px 0 6px;align-items:start}
 .r14a-fila-ia.r14a-sigue .r14a-orbe{visibility:hidden}
-.r14a-resp{background:var(--a-tarjeta);border-radius:6px 18px 18px 18px;padding:12px 16px;box-shadow:var(--a-sombra);max-width:920px;min-width:0}
-.r14a-pantalla>.r14a-resp{margin:10px 0 6px 40px}
-/* Pasos (herramientas) */
+.r14a-resp{min-width:0;padding-top:3px;color:var(--a-texto)}
+.r14a-col>.r14a-resp{margin:12px 0 6px 40px}
 .r14a-herr{display:flex;align-items:flex-start;gap:9px;margin:3px 0 3px 40px;font-size:12.5px;color:var(--a-texto2);line-height:1.45;animation:r14a-entra .22s var(--a-curva) both}
 .r14a-herr .r14a-resumen{color:var(--a-tenue)}
 .r14a-ico{flex:none;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;margin-top:-1px}
@@ -456,17 +512,11 @@
 @keyframes r14a-traza{to{stroke-dashoffset:0}}
 @keyframes r14a-tiembla{0%,100%{transform:translateX(0)}25%{transform:translateX(-2px)}75%{transform:translateX(2px)}}
 .r14a-paso-txt{min-width:0}
-/* Avisos y errores */
 .r14a-aviso{margin:8px 0 8px 40px;background:rgba(217,119,6,.09);color:#92400E;border-radius:12px;padding:8px 12px;font-size:13px;white-space:pre-wrap;animation:r14a-entra .24s var(--a-curva) both}
 [data-theme="dark"] .r14a-aviso{color:var(--a-ambar)}
 .r14a-error{margin:8px 0 8px 40px;background:rgba(225,29,72,.08);color:#9F1239;border-radius:12px;padding:8px 12px;font-size:13px;white-space:pre-wrap;animation:r14a-entra .24s var(--a-curva) both,r14a-tiembla .3s ease-out .1s}
 [data-theme="dark"] .r14a-error{color:var(--a-rojo)}
-.r14a-separador{border-top:1px dashed var(--a-gris2);margin:12px 0 8px;padding-top:6px;color:var(--a-tenue);font-size:12px}
-/* Lo que costo cada respuesta */
-.r14a-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:2px 0 14px 40px;font-size:11.5px;color:var(--a-tenue);font-variant-numeric:tabular-nums;animation:r14a-entra .3s var(--a-curva) both}
-.r14a-meta-plata{font-weight:800;color:var(--a-pri);background:var(--a-suave);border-radius:999px;padding:1px 8px}
-/* Pensando */
-.r14a-pensando{display:flex;align-items:center;gap:10px;margin:10px 0 4px;font-size:12.5px;color:var(--a-tenue);white-space:nowrap}
+.r14a-pensando{display:flex;align-items:center;gap:10px;margin:12px 0 4px;font-size:12.5px;color:var(--a-tenue);white-space:nowrap}
 .r14a-pensando .r14a-orbe::before{animation-duration:1.6s}
 .r14a-puntos{display:inline-flex;gap:4px}
 .r14a-puntos i{width:6px;height:6px;border-radius:50%;background:var(--a-pri);opacity:.35;animation:r14a-punto 1.1s ease-in-out infinite}
@@ -474,20 +524,19 @@
 @keyframes r14a-punto{0%,60%,100%{transform:translateY(0);opacity:.35}30%{transform:translateY(-4px);opacity:1}}
 .r14a-pensando-txt{background:linear-gradient(90deg,var(--a-tenue) 0%,var(--a-tenue) 35%,var(--a-pri) 50%,var(--a-tenue) 65%,var(--a-tenue) 100%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:r14a-brillo 1.8s linear infinite}
 @keyframes r14a-brillo{from{background-position:110% 0}to{background-position:-110% 0}}
-/* Texto con formato */
-.r14a-md p{margin:0 0 8px}.r14a-md p:last-child{margin-bottom:0}
+.r14a-md p{margin:0 0 10px}.r14a-md p:last-child{margin-bottom:0}
 .r14a-md strong{color:var(--a-titulo);font-weight:700}
 .r14a-md code,.r14a-pide code{background:var(--a-gris);color:var(--a-pri);padding:1px 5px;border-radius:6px;font-family:var(--a-mono);font-size:.88em}
-.r14a-md ul{list-style:disc;margin:0 0 8px;padding-left:22px}
-.r14a-md ol{list-style:decimal;margin:0 0 8px;padding-left:26px}
+.r14a-md ul{list-style:disc;margin:0 0 10px;padding-left:22px}
+.r14a-md ol{list-style:decimal;margin:0 0 10px;padding-left:26px}
 .r14a-md li{margin:2px 0}
 .r14a-md li.r14a-sub{margin-left:18px;list-style:circle}
 .r14a-pre{background:var(--a-gris);border-radius:12px;padding:10px 12px;overflow-x:auto;white-space:pre;margin:6px 0 10px;font-family:var(--a-mono);font-size:12.5px}
-.r14a-h{font-family:Manrope,Inter,sans-serif;color:var(--a-titulo);font-weight:800;margin:12px 0 4px}
+.r14a-h{font-family:Manrope,Inter,sans-serif;color:var(--a-titulo);font-weight:800;margin:14px 0 4px}
 .r14a-h:first-child{margin-top:0}
 .r14a-h1{font-size:17px}.r14a-h2{font-size:15px}.r14a-h3{font-size:14px}
 .r14a-hr{border:0;border-top:1px solid var(--a-gris2);margin:10px 0}
-.r14a-tabla-caja{overflow-x:auto;margin:8px 0 10px;max-width:100%;border:1px solid var(--a-gris2);border-radius:12px}
+.r14a-tabla-caja{overflow-x:auto;margin:8px 0 12px;max-width:100%;border:1px solid var(--a-gris2);border-radius:12px}
 .r14a-tabla{border-collapse:collapse;font-size:12.5px;width:100%}
 .r14a-tabla th,.r14a-tabla td{padding:6px 10px;text-align:left;vertical-align:top;overflow-wrap:normal;word-break:normal;font-family:inherit;line-height:1.45;color:inherit;letter-spacing:normal;text-transform:none;font-variant-numeric:tabular-nums}
 .r14a-tabla td{border-top:1px solid var(--a-gris2)}
@@ -498,22 +547,22 @@
 @media (hover:hover){.r14a-ejemplo:hover,.r14a-item:hover{background:var(--a-suave)}}
 .r14a-item{display:flex;gap:12px;width:100%;max-width:760px;padding:8px 10px;color:var(--a-texto)}
 .r14a-item .r14a-item-tit{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
-.r14a-item .r14a-item-fecha{color:var(--a-tenue);white-space:nowrap;font-weight:500;font-variant-numeric:tabular-nums}
+.r14a-item .r14a-item-fecha{color:var(--a-tenue);white-space:nowrap;font-weight:500}
 .r14a-actual{color:var(--a-pri)}
 /* Bienvenida */
-.r14a-hola{text-align:center;padding:26px 12px 6px;animation:r14a-entra .3s var(--a-curva) both}
-.r14a-hola .r14a-orbe{margin:0 auto 14px}
-.r14a-hola-tit{font-family:Manrope,Inter,sans-serif;font-size:22px;font-weight:800;color:var(--a-titulo);margin:0 0 6px}
-.r14a-hola-txt{color:var(--a-tenue);max-width:560px;margin:0 auto 18px;font-size:13.5px}
+.r14a-hola{text-align:center;padding:8vh 12px 6px;animation:r14a-entra .32s var(--a-curva) both}
+.r14a-hola .r14a-orbe{margin:0 auto 16px}
+.r14a-hola-tit{font-family:Manrope,Inter,sans-serif;font-size:26px;font-weight:800;letter-spacing:-.01em;color:var(--a-titulo);margin:0 0 6px}
+.r14a-hola-txt{color:var(--a-tenue);max-width:540px;margin:0 auto 22px;font-size:13.5px}
 .r14a-hola-txt strong{color:var(--a-titulo)}
-.r14a-ejemplos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:780px;margin:0 auto 10px}
+.r14a-ejemplos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:760px;margin:0 auto 10px}
 .r14a-tarjeta-ej{font:inherit;text-align:left;background:var(--a-tarjeta);border:1px solid var(--a-gris2);border-radius:16px;padding:12px 14px;cursor:pointer;color:var(--a-titulo);font-weight:600;font-size:13px;line-height:1.45;box-shadow:var(--a-sombra);transition:transform .2s var(--a-curva),border-color .2s,box-shadow .2s;animation:r14a-entra .32s var(--a-curva) both;animation-delay:calc(var(--i,0) * 55ms + 80ms)}
 .r14a-tarjeta-ej small{display:block;font-weight:500;color:var(--a-tenue);font-size:11.5px;margin-top:3px}
 @media (hover:hover){.r14a-tarjeta-ej:hover{transform:translateY(-2px);border-color:var(--a-tinte);box-shadow:0 12px 28px rgba(69,30,187,.12)}}
 .r14a-tarjeta-ej:active{transform:scale(.98)}
-.r14a-hola-pie{color:var(--a-tenue);font-size:12px;margin-top:8px}
+.r14a-hola-pie{color:var(--a-tenue);font-size:12px;margin-top:10px}
 /* Propuestas */
-.r14a-prop{position:relative;background:var(--a-tarjeta);border:1px solid var(--a-gris2);border-radius:18px;box-shadow:var(--a-sombra);padding:14px 16px 14px 20px;margin:10px 0 10px 40px;max-width:1000px;overflow:hidden;animation:r14a-prop-entra .3s var(--a-curva) both}
+.r14a-prop{position:relative;background:var(--a-tarjeta);border:1px solid var(--a-gris2);border-radius:18px;box-shadow:var(--a-sombra);padding:14px 16px 14px 20px;margin:12px 0 12px 40px;overflow:hidden;animation:r14a-prop-entra .3s var(--a-curva) both}
 .r14a-prop::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:linear-gradient(180deg,var(--a-pri),var(--a-pri2));transition:background .3s}
 .r14a-prop.r14a-est-aplicada::before{background:var(--a-ok)}
 .r14a-prop.r14a-est-descartada{opacity:.7}.r14a-prop.r14a-est-descartada::before{background:var(--a-rotulo)}
@@ -534,6 +583,10 @@
 .r14a-tabla .r14a-despues{color:var(--a-ok);font-weight:700}
 .r14a-tabla .r14a-flecha{color:var(--a-rotulo);text-align:center}
 .r14a-prop-pie{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.r14a-btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;line-height:1;color:var(--a-titulo);background:var(--a-gris);border:0;border-radius:999px;padding:9px 14px;cursor:pointer;white-space:nowrap;transition:background-color .16s,color .16s,transform .16s var(--a-curva)}
+@media (hover:hover){.r14a-btn:hover:not(:disabled){background:var(--a-tinte);color:var(--a-pri)}}
+.r14a-btn:active:not(:disabled){transform:scale(.97)}
+.r14a-btn:disabled{opacity:.45;cursor:not-allowed}
 .r14a-aplicar{background:linear-gradient(135deg,var(--a-pri),var(--a-pri2));color:#fff;box-shadow:0 8px 18px rgba(69,30,187,.22)}
 @media (hover:hover){.r14a-aplicar:hover:not(:disabled){background:linear-gradient(135deg,var(--a-pri),var(--a-pri2));color:#fff;filter:brightness(1.08)}}
 .r14a-confirmar{font:inherit;font-size:13px;background:var(--a-gris);border:1px solid transparent;color:var(--a-texto);border-radius:10px;padding:7px 10px;min-width:220px;outline:none;transition:border-color .16s,box-shadow .16s}
@@ -543,12 +596,16 @@
 .r14a-resultado{margin-top:8px;white-space:pre-wrap;font-size:13px}
 .r14a-resultado:empty{display:none}
 /* Donde se escribe */
-.r14a-entrada{padding:12px 16px 4px;background:var(--a-tarjeta);border-top:1px solid var(--a-gris2)}
-.r14a-caja-texto{display:flex;align-items:flex-end;gap:8px;background:var(--a-gris);border:1px solid transparent;border-radius:20px;padding:6px 6px 6px 16px;transition:border-color .16s,box-shadow .16s,background-color .16s}
-.r14a-caja-texto:focus-within{border-color:var(--a-pri);box-shadow:0 0 0 4px var(--a-suave);background:var(--a-tarjeta)}
-.r14a-texto{flex:1;min-width:0;resize:none;overflow-y:hidden;background:transparent;border:0;outline:none;box-shadow:none;color:var(--a-texto);font:inherit;font-size:14px;line-height:1.5;max-height:180px;min-height:21px;padding:7px 0;margin:0;caret-color:var(--a-pri)}
+.r14a-entrada{flex:none;padding:10px 24px 0;background:var(--a-tarjeta)}
+.r14a-col-entrada{max-width:840px;margin:0 auto}
+.r14a-caja-texto{display:flex;flex-direction:column;gap:4px;background:var(--a-tarjeta);border:1px solid var(--a-gris3);border-radius:22px;padding:10px 10px 8px 16px;box-shadow:0 10px 30px rgba(25,28,30,.07);transition:border-color .16s,box-shadow .2s}
+.r14a-caja-texto:focus-within{border-color:var(--a-pri);box-shadow:0 0 0 4px var(--a-suave),0 10px 30px rgba(25,28,30,.07)}
+.r14a-texto{width:100%;resize:none;overflow-y:hidden;background:transparent;border:0;outline:none;box-shadow:none;color:var(--a-texto);font:inherit;font-size:14.5px;line-height:1.5;max-height:200px;min-height:24px;padding:4px 0;margin:0;caret-color:var(--a-pri)}
 .r14a-texto::placeholder{color:var(--a-rotulo)}
-.r14a-enviar{position:relative;flex:none;width:38px;height:38px;border-radius:50%;border:0;cursor:pointer;color:#fff;background:linear-gradient(135deg,var(--a-pri),var(--a-pri2));box-shadow:0 6px 14px rgba(69,30,187,.28);transition:transform .16s var(--a-curva),filter .16s}
+.r14a-caja-pie{display:flex;align-items:center;gap:6px;margin-left:-6px}
+.r14a-espacio{flex:1}
+.r14a-modelo{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--a-pri);background:var(--a-suave);border-radius:999px;padding:3px 9px}
+.r14a-enviar{position:relative;flex:none;width:36px;height:36px;border-radius:12px;border:0;cursor:pointer;color:#fff;background:linear-gradient(135deg,var(--a-pri),var(--a-pri2));box-shadow:0 6px 14px rgba(69,30,187,.28);transition:transform .16s var(--a-curva),filter .16s,opacity .16s}
 .r14a-enviar:active{transform:scale(.92)}
 @media (hover:hover){.r14a-enviar:hover{filter:brightness(1.1)}}
 .r14a-enviar svg{position:absolute;left:50%;top:50%;width:17px;height:17px;margin:-8.5px 0 0 -8.5px;transition:opacity .18s,transform .22s var(--a-curva),filter .18s}
@@ -556,44 +613,55 @@
 .r14a-trabajando .r14a-enviar{background:linear-gradient(135deg,#1B2559,#3b4a86)}
 .r14a-trabajando .r14a-ico-env{opacity:0;transform:scale(.6) translateY(-4px);filter:blur(2px)}
 .r14a-trabajando .r14a-ico-det{opacity:1;transform:none;filter:none}
-.r14a-pie{padding:6px 18px 10px;color:var(--a-rotulo);font-size:11px;background:var(--a-tarjeta);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.r14a-corto{display:none}
+.r14a-lectura{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--a-gris);border-radius:18px;padding:12px 14px;font-size:13px;color:var(--a-texto2);animation:r14a-entra .26s var(--a-curva) both}
+.r14a-lectura .r14a-ava{flex:none}
+.r14a-lectura-txt{flex:1;min-width:200px}
+.r14a-lectura-txt b{color:var(--a-titulo)}
+.r14a-pie{padding:7px 4px 12px;color:var(--a-rotulo);font-size:11px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* Soltar un Excel */
-.r14a-soltar{position:absolute;inset:10px;display:none;flex-direction:column;gap:6px;align-items:center;justify-content:center;text-align:center;padding:20px;background:rgba(255,255,255,.86);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);border:2px dashed var(--a-pri);border-radius:22px;color:var(--a-pri);font-weight:800;z-index:5;pointer-events:none}
+.r14a-soltar{position:absolute;inset:10px;display:none;flex-direction:column;gap:6px;align-items:center;justify-content:center;text-align:center;padding:20px;background:rgba(255,255,255,.86);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);border:2px dashed var(--a-pri);border-radius:22px;color:var(--a-pri);font-weight:800;z-index:6;pointer-events:none}
 [data-theme="dark"] .r14a-soltar{background:rgba(20,23,29,.86)}
 .r14a-soltar svg{width:34px;height:34px;animation:r14a-flota 1.4s ease-in-out infinite}
 @keyframes r14a-flota{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
 .r14a.r14a-arrastrando .r14a-soltar{display:flex;animation:r14a-entra .18s var(--a-curva) both}
+.r14a-btn:focus-visible,.r14a-viaje:focus-visible,.r14a-item:focus-visible,.r14a-ejemplo:focus-visible,.r14a-enviar:focus-visible,.r14a-icono-btn:focus-visible,.r14a-conv:focus-visible,.r14a-nueva:focus-visible,.r14a-titulo:focus-visible{outline:2px solid var(--a-pri);outline-offset:2px}
 /* La pagina tiene reglas globales (modo oscuro con !important, botones que se
-   achican al tocar): adentro de la consola mandan estas. */
-.r14a .r14a-viaje:active,.r14a .r14a-ejemplo:active,.r14a .r14a-item:active{transform:none}
+   achican al tocar, contorno al enfocar): adentro de Claudio mandan estas. */
+.r14a .r14a-viaje:active,.r14a .r14a-ejemplo:active,.r14a .r14a-item:active,.r14a .r14a-conv:active{transform:none}
 .r14a textarea.r14a-texto,.r14a textarea.r14a-texto:focus,.r14a textarea.r14a-texto:focus-visible{background:transparent!important;color:var(--a-texto)!important;border-color:transparent!important;box-shadow:none!important;outline:none!important}
 .r14a textarea.r14a-texto::placeholder{color:var(--a-rotulo)!important}
+.r14a .r14a-buscar input,.r14a .r14a-buscar input:focus{background:transparent!important;color:var(--a-texto)!important;border:0!important;box-shadow:none!important;outline:none!important}
+.r14a input.r14a-conv-input,.r14a input.r14a-titulo-input{background:var(--a-tarjeta)!important;color:var(--a-titulo)!important;border-color:var(--a-pri)!important;outline:none!important}
 .r14a .r14a-prop input.r14a-confirmar[type="text"]{background:var(--a-gris)!important;color:var(--a-texto)!important;border-color:transparent!important}
-.r14a .r14a-prop input.r14a-confirmar[type="text"]:focus{border-color:var(--a-pri)!important;box-shadow:0 0 0 3px var(--a-suave)!important}
+.r14a .r14a-prop input.r14a-confirmar[type="text"]:focus{border-color:var(--a-pri)!important;box-shadow:0 0 0 3px var(--a-suave)!important;outline:none!important}
 .r14a .r14a-tabla thead tr,.r14a .r14a-tabla thead tr th{background:var(--a-gris)!important;color:var(--a-rotulo)!important}
 .r14a .r14a-tabla tbody tr,.r14a .r14a-tabla tbody tr:nth-child(even),.r14a .r14a-tabla tbody tr:hover{background:transparent!important;color:inherit!important}
-@media (max-width:760px){.r14a-ejemplos{grid-template-columns:1fr}.r14a-gasto{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Pantalla angosta: la lista es un cajon que entra desde la izquierda */
+@media (max-width:860px){
+ .r14a{grid-template-columns:minmax(0,1fr)}
+ .r14a-lado{position:absolute;left:0;top:0;bottom:0;width:290px;max-width:86%;transform:translateX(-102%);transition:transform .3s var(--a-curva);box-shadow:0 20px 50px rgba(25,28,30,.25)}
+ .r14a-lado-in{width:100%}
+ .r14a.r14a-lado-abierto .r14a-lado{transform:none}
+ .r14a-sin-lado .r14a-lado-in{opacity:1;transform:none;pointer-events:auto}
+ .r14a-velo{display:block;position:absolute;inset:0;background:rgba(15,17,20,.35);opacity:0;pointer-events:none;transition:opacity .25s;z-index:2}
+ .r14a.r14a-lado-abierto .r14a-velo{opacity:1;pointer-events:auto}
+ .r14a-abrir-lado{display:grid}
+ .r14a-ejemplos{grid-template-columns:1fr}
+}
 @media (max-width:640px){
- .r14a{font-size:13.5px;border-radius:16px;height:calc(100vh - 130px);height:calc(100dvh - 130px);min-height:360px}
- .r14a-cab{padding:10px 12px;gap:8px}
- .r14a-gasto{padding:8px 12px 10px;gap:6px}
- .r14a-stat{padding:6px 10px}
- .r14a-stat-val{font-size:15px}
- .r14a-pantalla{padding:12px 12px 8px}
+ .r14a{font-size:13.5px;border-radius:16px;height:calc(100vh - 120px);height:calc(100dvh - 120px);min-height:380px}
+ .r14a-col{padding:14px 12px 8px}
+ .r14a-entrada{padding:8px 10px 0}
  .r14a-pie{display:none}
- .r14a-titulo,.r14a-modelo{display:none}
- .r14a-largo{display:none}
- .r14a-corto{display:inline}
- .r14a-btn{padding:7px 10px}
  .r14a-confirmar{min-width:0;width:100%}
  .r14a-fila-ia{grid-template-columns:0 minmax(0,1fr);gap:0}
  .r14a-fila-ia .r14a-orbe{display:none}
- .r14a-herr,.r14a-aviso,.r14a-error,.r14a-meta,.r14a-prop,.r14a-pantalla>.r14a-linea,.r14a-pantalla>.r14a-resp{margin-left:0}
+ .r14a-herr,.r14a-aviso,.r14a-error,.r14a-prop,.r14a-col>.r14a-linea,.r14a-col>.r14a-resp{margin-left:0}
  .r14a-burbuja-yo{max-width:92%}
+ .r14a-hola{padding-top:4vh}
 }
 @media (prefers-reduced-motion:reduce){
- .r14a *,.r14a *::before,.r14a *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+ .r14a,.r14a *,.r14a *::before,.r14a *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
  .r14a-ico-ok path{stroke-dashoffset:0}
 }`;
         const st = document.createElement('style');
@@ -604,11 +672,16 @@
 
     // ─────────────────────────────── Iconos ───────────────────────────────
     // Trazos simples (estilo Lucide, el mismo de la pagina), en linea.
+    const T = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
     const ICONO = {
-        nueva: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-        anteriores: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>',
-        excel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13l6 5M15 13l-6 5"/></svg>',
-        ayuda: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></svg>',
+        nueva: '<svg ' + T + '><path d="M12 5v14M5 12h14"/></svg>',
+        lado: '<svg ' + T + '><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>',
+        buscar: '<svg ' + T + '><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+        pin: '<svg ' + T + '><path d="M12 17v5"/><path d="M9 10.8V5h6v5.8l2.5 3.2H6.5z"/><path d="M8 3h8"/></svg>',
+        pinLleno: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5" fill="none" stroke-width="2.1" stroke-linecap="round"/><path d="M9 10.8V5h6v5.8l2.5 3.2H6.5z"/><path d="M8 3h8" fill="none" stroke-width="2.1" stroke-linecap="round"/></svg>',
+        lapiz: '<svg ' + T + '><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+        clip: '<svg ' + T + '><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg>',
+        ayuda: '<svg ' + T + '><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></svg>',
         enviar: '<svg class="r14a-ico-env" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
         detener: '<svg class="r14a-ico-det" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/></svg>',
         ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
@@ -620,11 +693,54 @@
         return '<span class="r14a-orbe' + (clase ? ' ' + clase : '') + '" aria-hidden="true"></span>';
     }
 
-    // ─────────────────────────────── Lo gastado (dolares) ───────────────────────────────
-
     function menosMovimiento() {
         try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (_) { return false; }
     }
+
+    // ─────────────────────────────── Personas ───────────────────────────────
+
+    /** "Juan Pérez" -> "JP" */
+    function iniciales(nombre) {
+        const p = String(nombre || '?').trim().split(/\s+/).filter(Boolean);
+        return ((p[0] || '?').charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase();
+    }
+
+    /** Un color fijo por persona (el mismo siempre), suave para el fondo. */
+    function avatar(nombre, clase) {
+        let h = 0;
+        const s = String(nombre || '');
+        for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+        const tonos = [258, 230, 190, 160, 32, 340, 205, 290];
+        const tono = tonos[h % tonos.length];
+        return '<span class="r14a-ava' + (clase ? ' ' + clase : '') + '" style="background:hsla(' + tono + ',70%,58%,.18);color:hsl(' + tono + ',62%,42%)" aria-hidden="true">' + esc(iniciales(nombre)) + '</span>';
+    }
+
+    /** "ahora", "hace 5 min", "hace 2 h", "ayer", "12/12" */
+    function haceCuanto(iso) {
+        const t = Date.parse(iso || '');
+        if (!t) return '';
+        const seg = Math.max(0, (Date.now() - t) / 1000);
+        if (seg < 60) return 'ahora';
+        if (seg < 3600) return 'hace ' + Math.floor(seg / 60) + ' min';
+        const dia = function (x) { return new Date(x).toLocaleDateString('en-CA', { timeZone: TZ }); };
+        if (dia(t) === dia(Date.now())) return 'hace ' + Math.floor(seg / 3600) + ' h';
+        if (dia(t) === dia(Date.now() - 86400000)) return 'ayer';
+        return new Date(t).toLocaleDateString('es-AR', { timeZone: TZ, day: '2-digit', month: '2-digit' });
+    }
+
+    function grupoDe(s) {
+        if (s.fijadaEn) return 'Fijadas';
+        const t = Date.parse(s.actualizadaEn || s.creadaEn || '') || 0;
+        const dia = function (x) { return new Date(x).toLocaleDateString('en-CA', { timeZone: TZ }); };
+        const hoy = dia(Date.now());
+        if (dia(t) === hoy) return 'Hoy';
+        if (dia(t) === dia(Date.now() - 86400000)) return 'Ayer';
+        if (Date.now() - t < 7 * 86400000) return 'Esta semana';
+        if (dia(t).slice(0, 7) === hoy.slice(0, 7)) return 'Este mes';
+        return 'Anteriores';
+    }
+
+    // ─────────────────────────────── Lo gastado (dolares) ───────────────────────────────
 
     /** Decimales segun el tamanio: US$ 12,40 · US$ 0,042 · US$ 0,0035 */
     function decimalesUsd(n) {
@@ -642,7 +758,7 @@
         return 'US$ ' + x.toLocaleString('es-AR', { minimumFractionDigits: d, maximumFractionDigits: d });
     }
 
-    /** Lleva un numero de donde esta a `hasta`, contando (650 ms, frena al final). */
+    /** Lleva el numero de donde esta a `hasta`, contando (650 ms, frena al final). */
     function animarPlata(el, hasta) {
         if (!el) return;
         const desde = Number(el.getAttribute('data-valor')) || 0;
@@ -652,9 +768,8 @@
         if (el.__r14aCuadro) cancelAnimationFrame(el.__r14aCuadro);
         if (menosMovimiento() || document.hidden || Math.abs(fin - desde) < 1e-9) { el.textContent = usd(fin, decimalesUsd(fin)); return; }
         const t0 = performance.now();
-        const dur = 650;
         const paso = function (t) {
-            const k = Math.min(1, (t - t0) / dur);
+            const k = Math.min(1, (t - t0) / 650);
             const e = 1 - Math.pow(1 - k, 3);
             el.textContent = usd(desde + (fin - desde) * e, d);
             if (k < 1) el.__r14aCuadro = requestAnimationFrame(paso);
@@ -664,7 +779,6 @@
         if (fin > desde) latido(el);
     }
 
-    /** Un pulso chico para que se note que el numero cambio. */
     function latido(el) {
         if (!el || menosMovimiento()) return;
         el.classList.remove('r14a-pop');
@@ -672,59 +786,41 @@
         el.classList.add('r14a-pop');
     }
 
-    /** "+US$ 0,012" que sube y se desvanece sobre la tarjeta de la consulta. */
+    /** "+US$ 0,012" que sube y se desvanece sobre el total. */
     function deltaFlotante(monto) {
-        if (!ui.statConsulta || !(monto > 0) || menosMovimiento()) return;
-        const viejo = ui.statConsulta.querySelector('.r14a-delta');
+        if (!ui.totalCaja || !(monto > 0) || menosMovimiento()) return;
+        const viejo = ui.totalCaja.querySelector('.r14a-delta');
         if (viejo) viejo.remove();
         const el = document.createElement('span');
         el.className = 'r14a-delta';
         el.textContent = '+' + usd(monto);
-        ui.statConsulta.appendChild(el);
+        ui.totalCaja.appendChild(el);
         const sacar = function () { if (el.parentNode) el.parentNode.removeChild(el); };
         el.addEventListener('animationend', sacar);
         setTimeout(sacar, 1600);
     }
 
     function pintarGasto() {
-        const g = est.gasto;
-        if (!ui.gasto) return;
-        ui.gasto.classList.toggle('r14a-gasto-off', !g);
-        if (!g) return;
-        animarPlata(ui.valConsulta, est.costoTurno);
-        animarPlata(ui.valConversacion, g.conversacion || 0);
-        animarPlata(ui.valHoy, g.hoyVos || 0);
-        animarPlata(ui.valMes, g.mesTodos || 0);
-        if (ui.subHoy) ui.subHoy.textContent = 'todos: ' + usd(g.hoyTodos || 0);
-        if (ui.subMes) ui.subMes.textContent = 'vos: ' + usd(g.mesVos || 0);
+        if (!ui.total) return;
+        animarPlata(ui.total, est.gasto ? est.gasto.total : 0);
     }
 
-    /** Lo gastado segun el servidor (es lo que vale: suma lo de todas las pestanias). */
+    /** El total segun el servidor (es lo que vale: suma lo de todos). */
     async function cargarGasto() {
         try {
-            const d = await pedirJson('GET', API + '/gasto' + (est.sesionId ? '?sesionId=' + encodeURIComponent(est.sesionId) : ''));
-            est.gasto = {
-                hoyVos: Number(d.hoyVos) || 0, mesVos: Number(d.mesVos) || 0,
-                hoyTodos: Number(d.hoyTodos) || 0, mesTodos: Number(d.mesTodos) || 0,
-                conversacion: est.sesionId ? (Number(d.conversacion) || 0) : 0,
-            };
-        } catch (_) {
-            if (!est.gasto) est.gasto = null;   // servidor viejo o sin red: se deja como estaba
-        }
+            const d = await pedirJson('GET', API + '/gasto');
+            est.gasto = { total: Number(d.total) || 0 };
+        } catch (_) { /* servidor viejo o sin red: queda como estaba */ }
         pintarGasto();
     }
 
-    /** Llega mientras trabaja: lo que va costando el turno. Se suma en vivo y,
-     *  al terminar, se confirma con lo que dice el servidor. */
+    /** Mientras trabaja: lo que va costando el pedido se suma en vivo al total. */
     function costoEnVivo(e) {
         const total = Number(e.usd) || 0;
         const delta = Math.max(0, total - est.costoTurno);
         est.costoTurno = total;
-        if (est.gasto) {
-            est.gasto.conversacion = (est.gasto.conversacion || 0) + delta;
-            est.gasto.hoyVos += delta; est.gasto.hoyTodos += delta;
-            est.gasto.mesVos += delta; est.gasto.mesTodos += delta;
-        }
+        if (!est.gasto) est.gasto = { total: 0 };
+        est.gasto.total += delta;
         if (e.modelo) ponerModelo(e.modelo);
         pintarGasto();
         deltaFlotante(delta);
@@ -744,50 +840,301 @@
         ui.modelo.hidden = !n;
     }
 
-    // ─────────────────────────────── Armado de la consola ───────────────────────────────
+    // ─────────────────────────────── La lista de conversaciones ───────────────────────────────
+
+    const LS_LADO = 'r14.claudio.lado';
+
+    /** Trae las conversaciones de TODOS (se ven todas; se escribe solo en las propias). */
+    async function cargarLista() {
+        try {
+            const d = await pedirJson('GET', API + '/sesiones?todas=1&limite=200');
+            est.lista = listaDeSesiones(d);
+            ordenarLista();
+        } catch (_) { /* sin red: queda la que habia */ }
+        pintarLista();
+    }
+
+    function convDe(id) {
+        return est.lista.find(function (s) { return s.id === id; }) || null;
+    }
+
+    /** Dibuja la lista. Las que cambian de lugar (fijar, una que se movio arriba)
+     *  se deslizan hasta el nuevo; las nuevas entran desde el costado. */
+    function pintarLista() {
+        if (!ui.lista || est.editandoLista) return;
+        const q = sinAcentos(est.busqueda || '').trim();
+        const visibles = est.lista.filter(function (s) {
+            if (est.filtro === 'mias' && !s.esMia) return false;
+            if (!q) return true;
+            return sinAcentos((s.titulo || '') + ' ' + (s.usuario || '')).indexOf(q) >= 0;
+        });
+        const antes = new Map();
+        ui.lista.querySelectorAll('[data-r14a-conv],[data-r14a-grupo]').forEach(function (el) {
+            antes.set(el.getAttribute('data-r14a-conv') || ('g:' + el.getAttribute('data-r14a-grupo')), el.getBoundingClientRect().top);
+        });
+        const habia = antes.size > 0;
+        let h = '';
+        let grupo = null;
+        visibles.forEach(function (s) {
+            const g = grupoDe(s);
+            if (g !== grupo) { grupo = g; h += '<div class="r14a-grupo" data-r14a-grupo="' + esc(g) + '">' + esc(g) + '</div>'; }
+            const activa = s.id === est.sesionId;
+            const vivo = activa && est.trabajando;
+            h += '<div class="r14a-conv' + (activa ? ' r14a-activa' : '') + '" role="button" tabindex="0" data-r14a-conv="' + esc(s.id) + '" title="' + esc(s.titulo || 'Sin título') + '">' +
+                avatar(s.usuario) +
+                '<span class="r14a-conv-txt"><span class="r14a-conv-tit" data-r14a="conv-tit">' + esc(s.titulo || 'Conversación sin título') + '</span>' +
+                '<span class="r14a-conv-sub">' + esc((s.esMia ? 'Vos' : (s.usuario || '')) + ' · ' + haceCuanto(s.actualizadaEn || s.creadaEn)) + '</span></span>' +
+                (vivo ? '<span class="r14a-conv-vivo" aria-label="trabajando"></span>' : (s.fijadaEn ? '<span class="r14a-conv-pin" aria-label="fijada">' + ICONO.pinLleno + '</span>' : '')) +
+                '<span class="r14a-conv-acc">' +
+                    '<button type="button" class="r14a-icono-btn" data-r14a-renombrar="' + esc(s.id) + '" title="Cambiar el nombre" aria-label="Cambiar el nombre">' + ICONO.lapiz + '</button>' +
+                    '<button type="button" class="r14a-icono-btn' + (s.fijadaEn ? ' r14a-activo' : '') + '" data-r14a-fijar="' + esc(s.id) + '" title="' + (s.fijadaEn ? 'Desfijar' : 'Fijar arriba') + '" aria-label="' + (s.fijadaEn ? 'Desfijar' : 'Fijar') + '">' + (s.fijadaEn ? ICONO.pinLleno : ICONO.pin) + '</button>' +
+                '</span>' +
+            '</div>';
+        });
+        if (!visibles.length) {
+            h = '<div class="r14a-lista-vacia">' + (q ? 'No encontré conversaciones con «' + esc(est.busqueda) + '».' : est.filtro === 'mias' ? 'Todavía no empezaste ninguna conversación.' : 'Todavía no hay conversaciones.') + '</div>';
+        }
+        ui.lista.innerHTML = h;
+        // Con la pestania oculta el navegador no dibuja: no se anima (quedaria trabado)
+        if (menosMovimiento() || document.hidden) return;
+        // FLIP: cada una arranca donde estaba y se desliza a su lugar nuevo
+        ui.lista.querySelectorAll('[data-r14a-conv],[data-r14a-grupo]').forEach(function (el) {
+            const clave = el.getAttribute('data-r14a-conv') || ('g:' + el.getAttribute('data-r14a-grupo'));
+            const t0 = antes.get(clave);
+            if (t0 === undefined) { if (habia) el.classList.add('r14a-conv-nueva'); return; }
+            const dy = t0 - el.getBoundingClientRect().top;
+            if (Math.abs(dy) < 1) return;
+            el.style.transition = 'none';
+            el.style.transform = 'translateY(' + dy + 'px)';
+            requestAnimationFrame(function () {
+                el.style.transition = 'transform .34s cubic-bezier(.23,1,.32,1)';
+                el.style.transform = '';
+            });
+        });
+    }
+
+    function ponerFiltro(f) {
+        est.filtro = f === 'mias' ? 'mias' : 'todas';
+        if (ui.seg) {
+            ui.seg.setAttribute('data-filtro', est.filtro);
+            ui.seg.querySelectorAll('[data-r14a-filtro]').forEach(function (b) {
+                b.classList.toggle('r14a-activo', b.getAttribute('data-r14a-filtro') === est.filtro);
+            });
+        }
+        pintarLista();
+    }
+
+    async function cambiarSesion(id, cambios) {
+        const r = await pedirCrudo('PATCH', API + '/sesiones/' + encodeURIComponent(id), cambios);
+        if (!r.res.ok) throw new Error(mensajeDeError(r.res.status, r.datos));
+        return r.datos && r.datos.sesion;
+    }
+
+    /** Fija o desfija: se mueve al toque (y si el servidor dice que no, vuelve). */
+    async function fijar(id, fijada) {
+        const s = convDe(id);
+        if (!s) return;
+        const antes = s.fijadaEn || null;
+        s.fijadaEn = fijada ? new Date().toISOString() : null;
+        ordenarLista();
+        pintarLista();
+        pintarCabecera(true);
+        try {
+            const nueva = await cambiarSesion(id, { fijada: !!fijada });
+            if (nueva) s.fijadaEn = nueva.fijadaEn || null;
+        } catch (e) {
+            s.fijadaEn = antes;
+            ordenarLista();
+            pintarLista();
+            pintarCabecera();
+            lineaError('No pude ' + (fijada ? 'fijar' : 'desfijar') + ' la conversación: ' + textoDeError(e));
+        }
+    }
+
+    /** Las fijadas arriba (la ultima fijada primero), despues la ultima tocada. */
+    function ordenarLista() {
+        est.lista.sort(function (a, b) {
+            const fa = Date.parse(a.fijadaEn || '') || 0;
+            const fb = Date.parse(b.fijadaEn || '') || 0;
+            if (fa || fb) return fb - fa;
+            return (Date.parse(b.actualizadaEn || '') || 0) - (Date.parse(a.actualizadaEn || '') || 0);
+        });
+    }
+
+    async function guardarNombre(id, nombre) {
+        const s = convDe(id);
+        const t = String(nombre || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!t || (s && t === s.titulo)) return;
+        const antes = s ? s.titulo : null;
+        if (s) s.titulo = t;
+        if (id === est.sesionId) { est.sesionTitulo = t; pintarCabecera(true); }
+        pintarLista();
+        try {
+            await cambiarSesion(id, { titulo: t });
+        } catch (e) {
+            if (s) s.titulo = antes;
+            if (id === est.sesionId) { est.sesionTitulo = antes; pintarCabecera(); }
+            pintarLista();
+            lineaError('No pude cambiarle el nombre: ' + textoDeError(e));
+        }
+    }
+
+    /** Cambia el nombre ahi mismo: un campo en lugar del titulo. Enter o salir
+     *  guarda; Esc deja todo como estaba. */
+    function editarNombre(lugar, id, actual, alTerminar) {
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = lugar.classList.contains('r14a-titulo') ? 'r14a-titulo-input' : 'r14a-conv-input';
+        inp.value = actual || '';
+        inp.maxLength = 120;
+        inp.setAttribute('aria-label', 'Nombre de la conversación');
+        lugar.replaceWith(inp);
+        est.editandoLista = true;
+        let listo = false;
+        const terminar = function (guardar) {
+            if (listo) return;
+            listo = true;
+            est.editandoLista = false;
+            const v = inp.value;
+            if (inp.parentNode) inp.replaceWith(lugar);
+            if (alTerminar) alTerminar();
+            if (guardar) guardarNombre(id, v);
+            else pintarLista();
+        };
+        inp.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); terminar(true); }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); terminar(false); }
+        });
+        inp.addEventListener('blur', function () { terminar(true); });
+        inp.addEventListener('click', function (e) { e.stopPropagation(); });
+        inp.focus();
+        inp.select();
+    }
+
+    function renombrarEnLista(id) {
+        const item = ui.lista && ui.lista.querySelector('[data-r14a-conv="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
+        const tit = item && item.querySelector('[data-r14a="conv-tit"]');
+        const s = convDe(id);
+        if (!tit || !s) return;
+        editarNombre(tit, id, s.titulo, null);
+    }
+
+    function renombrarActual() {
+        if (!est.sesionId || !ui.titulo || ui.titulo.disabled) return;
+        editarNombre(ui.titulo, est.sesionId, est.sesionTitulo || '', null);
+    }
+
+    // ─────────────────────────────── La barra lateral ───────────────────────────────
+
+    function esAngosta() {
+        try { return window.matchMedia('(max-width: 860px)').matches; } catch (_) { return false; }
+    }
+
+    function alternarLado() {
+        if (esAngosta()) { ui.caja.classList.toggle('r14a-lado-abierto'); return; }
+        const sin = ui.caja.classList.toggle('r14a-sin-lado');
+        try { localStorage.setItem(LS_LADO, sin ? 'oculta' : 'visible'); } catch (_) { /* nada */ }
+    }
+
+    function cerrarLadoAngosto() {
+        if (ui.caja) ui.caja.classList.remove('r14a-lado-abierto');
+    }
+
+    // ─────────────────────────────── La cabecera ───────────────────────────────
+
+    /** Titulo, de quien es (si es de otra persona) y si esta fijada. */
+    function pintarCabecera(animar) {
+        if (!ui.titulo) return;
+        const s = est.sesionId ? convDe(est.sesionId) : null;
+        ui.titulo.textContent = est.sesionTitulo || (est.sesionId ? 'Conversación sin título' : 'Conversación nueva');
+        ui.titulo.title = est.sesionId ? 'Tocá para cambiarle el nombre' : '';
+        ui.titulo.disabled = !est.sesionId;
+        if (animar && !menosMovimiento()) { ui.titulo.classList.remove('r14a-anim'); void ui.titulo.offsetWidth; ui.titulo.classList.add('r14a-anim'); }
+        if (est.soloLectura && est.duenio) {
+            ui.duenio.innerHTML = avatar(est.duenio) + '<span>' + esc(est.duenio) + ' · solo lectura</span>';
+            ui.duenio.hidden = false;
+        } else {
+            ui.duenio.hidden = true;
+        }
+        const fijada = !!(s && s.fijadaEn);
+        ui.fijar.disabled = !est.sesionId;
+        ui.fijar.classList.toggle('r14a-activo', fijada);
+        ui.fijar.innerHTML = fijada ? ICONO.pinLleno : ICONO.pin;
+        ui.fijar.title = fijada ? 'Desfijar' : 'Fijar arriba';
+        ui.fijar.setAttribute('aria-label', ui.fijar.title);
+        if (animar && s) latidoPin();
+    }
+
+    function latidoPin() {
+        if (!ui.fijar || menosMovimiento()) return;
+        const svg = ui.fijar.querySelector('svg');
+        if (!svg) return;
+        svg.classList.remove('r14a-pin-pop');
+        void svg.offsetWidth;
+        svg.classList.add('r14a-pin-pop');
+    }
+
+    /** Las conversaciones de otra persona se leen, no se escriben. */
+    function pintarModo() {
+        if (!ui.cajaTexto) return;
+        const lee = !!est.soloLectura;
+        ui.cajaTexto.hidden = lee;
+        ui.lectura.hidden = !lee;
+        if (lee) {
+            ui.lectura.innerHTML = avatar(est.duenio) +
+                '<span class="r14a-lectura-txt">Esta conversación es de <b>' + esc(est.duenio || 'otra persona') + '</b>. La podés leer; para preguntarle algo a Claudio, empezá una tuya.</span>' +
+                '<button type="button" class="r14a-btn r14a-aplicar" data-r14a-accion="nueva">' + ICONO.nueva + 'Nueva conversación</button>';
+        }
+    }
+
+    // ─────────────────────────────── Armado ───────────────────────────────
 
     function montar(root) {
         root.innerHTML = '';
         const caja = document.createElement('div');
         caja.className = 'r14a';
-        // Si la pagina ya le dio un alto a #asistente-root, la consola lo llena;
-        // si no, usa su propio alto (casi toda la pantalla).
         if (root.style.height || root.clientHeight > 0) caja.classList.add('r14a-llena');
-        const stat = function (clave, rotulo, extra) {
-            return '<div class="r14a-stat' + (extra || '') + '" data-r14a-stat="' + clave + '">' +
-                '<span class="r14a-stat-rot">' + rotulo + '</span>' +
-                '<span class="r14a-stat-val" data-r14a-val="' + clave + '" data-valor="0">' + usd(0) + '</span>' +
-                '<span class="r14a-stat-sub" data-r14a-sub="' + clave + '"></span>' +
-            '</div>';
-        };
+        try { if (localStorage.getItem(LS_LADO) === 'oculta') caja.classList.add('r14a-sin-lado'); } catch (_) { /* nada */ }
         caja.innerHTML =
-            '<div class="r14a-cab">' +
-                orbe() +
-                '<div class="r14a-cab-txt">' +
-                    '<span class="r14a-marca">Asistente IA <span class="r14a-modelo" data-r14a="modelo" hidden></span></span>' +
-                    '<span class="r14a-titulo" data-r14a="titulo">Conversación nueva</span>' +
-                '</div>' +
-                '<div class="r14a-acciones">' +
-                    '<button type="button" class="r14a-btn" data-r14a-accion="nueva" title="Empezar una conversación nueva">' + ICONO.nueva + '<span class="r14a-largo">Nueva</span></button>' +
-                    '<button type="button" class="r14a-btn" data-r14a-accion="sesiones" title="Ver tus conversaciones anteriores">' + ICONO.anteriores + '<span class="r14a-largo">Anteriores</span></button>' +
-                    '<button type="button" class="r14a-btn" data-r14a-accion="excel" title="Subir un Excel para comparar">' + ICONO.excel + '<span class="r14a-largo">Excel</span></button>' +
-                    '<button type="button" class="r14a-btn" data-r14a-accion="ayuda" title="Ver qué le podés pedir" aria-label="Ayuda">' + ICONO.ayuda + '</button>' +
-                '</div>' +
-            '</div>' +
-            '<div class="r14a-gasto" data-r14a="gasto" aria-label="Lo que se gastó en la IA, en dólares">' +
-                stat('consulta', 'Esta consulta', ' r14a-stat-vivo') +
-                stat('conversacion', 'Esta conversación') +
-                stat('hoy', 'Hoy (vos)') +
-                stat('mes', 'Este mes (todos)') +
-            '</div>' +
-            '<div class="r14a-pantalla" data-r14a="pantalla" role="log" aria-label="Conversación con el asistente"></div>' +
-            '<div class="r14a-entrada">' +
-                '<div class="r14a-caja-texto">' +
-                    '<textarea class="r14a-texto" data-r14a="texto" rows="1" spellcheck="false" autocomplete="off" aria-label="Escribí tu pedido" placeholder="Preguntale algo sobre los viajes… (o /ayuda)"></textarea>' +
-                    '<button type="button" class="r14a-enviar" data-r14a-accion="enviar" data-r14a="boton" aria-label="Enviar" title="Enviar (Enter)">' + ICONO.enviar + ICONO.detener + '</button>' +
-                '</div>' +
-            '</div>' +
-            '<div class="r14a-pie">Enter manda · Shift+Enter renglón nuevo · ↑ ↓ pedidos anteriores · Esc detiene · los montos son en dólares, a precio de lista de la IA</div>' +
+            '<aside class="r14a-lado" aria-label="Conversaciones"><div class="r14a-lado-in">' +
+                '<div class="r14a-lado-cab">' + orbe() + '<span class="r14a-marca">Claudio</span>' +
+                    '<button type="button" class="r14a-icono-btn" data-r14a-accion="lado" title="Ocultar las conversaciones" aria-label="Ocultar las conversaciones">' + ICONO.lado + '</button></div>' +
+                '<button type="button" class="r14a-nueva" data-r14a-accion="nueva">' + ICONO.nueva + 'Nueva conversación</button>' +
+                '<label class="r14a-buscar">' + ICONO.buscar + '<input type="text" data-r14a="buscar" placeholder="Buscar conversaciones" autocomplete="off" spellcheck="false" aria-label="Buscar conversaciones"></label>' +
+                '<div class="r14a-seg" data-r14a="seg" data-filtro="todas" role="tablist" aria-label="Qué conversaciones ver"><span class="r14a-seg-pista" aria-hidden="true"></span>' +
+                    '<button type="button" class="r14a-activo" data-r14a-filtro="todas" role="tab">Todas</button><button type="button" data-r14a-filtro="mias" role="tab">Mías</button></div>' +
+                '<div class="r14a-lista" data-r14a="lista"></div>' +
+                '<div class="r14a-total" data-r14a="total-caja" title="Todo lo que se gastó en Claudio, entre todos, a precio de lista de la IA">' +
+                    '<span class="r14a-total-rot">Total gastado</span>' +
+                    '<span class="r14a-total-val" data-r14a="total" data-valor="0">' + usd(0) + '</span>' +
+                    '<span class="r14a-total-sub">entre todos, desde el inicio</span></div>' +
+            '</div></aside>' +
+            '<div class="r14a-velo" data-r14a-accion="cerrar-lado"></div>' +
+            '<section class="r14a-principal">' +
+                '<header class="r14a-cab">' +
+                    '<button type="button" class="r14a-icono-btn r14a-abrir-lado" data-r14a-accion="lado" title="Ver las conversaciones" aria-label="Ver las conversaciones">' + ICONO.lado + '</button>' +
+                    '<div class="r14a-cab-tit">' +
+                        '<button type="button" class="r14a-titulo" data-r14a="titulo" data-r14a-accion="renombrar-actual" disabled>Conversación nueva</button>' +
+                        '<span class="r14a-duenio" data-r14a="duenio" hidden></span>' +
+                    '</div>' +
+                    '<button type="button" class="r14a-icono-btn" data-r14a="fijar" data-r14a-accion="fijar-actual" title="Fijar arriba" aria-label="Fijar arriba" disabled>' + ICONO.pin + '</button>' +
+                    '<button type="button" class="r14a-icono-btn" data-r14a-accion="ayuda" title="Qué le podés pedir" aria-label="Ayuda">' + ICONO.ayuda + '</button>' +
+                '</header>' +
+                '<div class="r14a-pantalla" data-r14a="pantalla" role="log" aria-label="Conversación con Claudio"><div class="r14a-col" data-r14a="col"></div></div>' +
+                '<div class="r14a-entrada"><div class="r14a-col-entrada">' +
+                    '<div class="r14a-caja-texto" data-r14a="caja-texto">' +
+                        '<textarea class="r14a-texto" data-r14a="texto" rows="1" spellcheck="false" autocomplete="off" aria-label="Escribí tu pedido" placeholder="Preguntale algo a Claudio sobre los viajes…"></textarea>' +
+                        '<div class="r14a-caja-pie">' +
+                            '<button type="button" class="r14a-icono-btn" data-r14a-accion="excel" title="Adjuntar un Excel para comparar" aria-label="Adjuntar un Excel">' + ICONO.clip + '</button>' +
+                            '<span class="r14a-modelo" data-r14a="modelo" hidden></span>' +
+                            '<span class="r14a-espacio"></span>' +
+                            '<button type="button" class="r14a-enviar" data-r14a-accion="enviar" data-r14a="boton" aria-label="Enviar" title="Enviar (Enter)">' + ICONO.enviar + ICONO.detener + '</button>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div class="r14a-lectura" data-r14a="lectura" hidden></div>' +
+                    '<div class="r14a-pie">Enter manda · Shift+Enter renglón nuevo · Esc detiene · Claudio propone, vos aplicás</div>' +
+                '</div></div>' +
+            '</section>' +
             '<input type="file" data-r14a="archivo" accept=".xlsx,.xls,.csv" hidden>' +
             '<div class="r14a-soltar">' + ICONO.subir + '<span>Soltá el Excel acá para compararlo con el sistema</span></div>';
         root.appendChild(caja);
@@ -795,23 +1142,21 @@
         ui.root = root;
         ui.caja = caja;
         ui.titulo = caja.querySelector('[data-r14a="titulo"]');
+        ui.duenio = caja.querySelector('[data-r14a="duenio"]');
+        ui.fijar = caja.querySelector('[data-r14a="fijar"]');
         ui.modelo = caja.querySelector('[data-r14a="modelo"]');
         ui.pantalla = caja.querySelector('[data-r14a="pantalla"]');
+        ui.col = caja.querySelector('[data-r14a="col"]');
         ui.texto = caja.querySelector('[data-r14a="texto"]');
         ui.boton = caja.querySelector('[data-r14a="boton"]');
         ui.archivo = caja.querySelector('[data-r14a="archivo"]');
-        ui.gasto = caja.querySelector('[data-r14a="gasto"]');
-        ui.statConsulta = caja.querySelector('[data-r14a-stat="consulta"]');
-        ui.valConsulta = caja.querySelector('[data-r14a-val="consulta"]');
-        ui.valConversacion = caja.querySelector('[data-r14a-val="conversacion"]');
-        ui.valHoy = caja.querySelector('[data-r14a-val="hoy"]');
-        ui.valMes = caja.querySelector('[data-r14a-val="mes"]');
-        ui.subHoy = caja.querySelector('[data-r14a-sub="hoy"]');
-        ui.subMes = caja.querySelector('[data-r14a-sub="mes"]');
-        const subConsulta = caja.querySelector('[data-r14a-sub="consulta"]');
-        if (subConsulta) subConsulta.textContent = 'en vivo';
-        const subConv = caja.querySelector('[data-r14a-sub="conversacion"]');
-        if (subConv) subConv.textContent = 'desde que empezó';
+        ui.cajaTexto = caja.querySelector('[data-r14a="caja-texto"]');
+        ui.lectura = caja.querySelector('[data-r14a="lectura"]');
+        ui.lista = caja.querySelector('[data-r14a="lista"]');
+        ui.buscar = caja.querySelector('[data-r14a="buscar"]');
+        ui.seg = caja.querySelector('[data-r14a="seg"]');
+        ui.total = caja.querySelector('[data-r14a="total"]');
+        ui.totalCaja = caja.querySelector('[data-r14a="total-caja"]');
 
         ui.pensando = document.createElement('div');
         ui.pensando.className = 'r14a-pensando';
@@ -823,6 +1168,14 @@
         caja.addEventListener('keydown', alTeclaEnTarjeta);
         ui.texto.addEventListener('keydown', alTecla);
         ui.texto.addEventListener('input', ajustarAlto);
+        ui.buscar.addEventListener('input', function () { est.busqueda = ui.buscar.value; pintarLista(); });
+        ui.buscar.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && ui.buscar.value) { e.preventDefault(); ui.buscar.value = ''; est.busqueda = ''; pintarLista(); }
+        });
+        ui.lista.addEventListener('keydown', function (e) {
+            const c = e.target && e.target.closest ? e.target.closest('[data-r14a-conv]') : null;
+            if (c && (e.key === 'Enter' || e.key === ' ') && e.target === c) { e.preventDefault(); elegirSesion(c.getAttribute('data-r14a-conv')); }
+        });
         ui.archivo.addEventListener('change', function () {
             const f = ui.archivo.files && ui.archivo.files[0];
             ui.archivo.value = '';
@@ -858,6 +1211,8 @@
         est.historial = leerHistorial();
         est.montado = true;
         pintarGasto();
+        pintarCabecera();
+        pintarModo();
     }
 
     function traeArchivos(e) {
@@ -888,8 +1243,8 @@
     /** Agrega un elemento al final (antes del "pensando…" si esta). */
     function agregar(el) {
         const abajo = pegadoAbajo();
-        const ref = ui.pensando.parentNode === ui.pantalla ? ui.pensando : null;
-        ui.pantalla.insertBefore(el, ref);
+        const ref = ui.pensando.parentNode === ui.col ? ui.pensando : null;
+        ui.col.insertBefore(el, ref);
         if (abajo) bajar();
         return el;
     }
@@ -944,10 +1299,12 @@
 
     function limpiarPantalla() {
         cerrarBloque();
-        ui.pantalla.innerHTML = '';
+        ui.col.innerHTML = '';
         est.herramientas.clear();
         est.tarjetas.clear();
-        if (est.trabajando) ui.pantalla.appendChild(ui.pensando);
+        if (est.trabajando) ui.col.appendChild(ui.pensando);
+        // Entra suave: el contenido nuevo aparece, no salta
+        if (!menosMovimiento()) { ui.col.classList.remove('r14a-cambia'); void ui.col.offsetWidth; ui.col.classList.add('r14a-cambia'); }
     }
 
     // Texto del asistente que llega de a pedacitos: se junta y se vuelve a
@@ -1115,7 +1472,7 @@
         let h = '<div class="r14a-prop-cab">' +
             '<span>Propuesta</span>' +
             '<span class="r14a-chip r14a-riesgo-' + riesgo + '">riesgo ' + riesgo + '</span>' +
-            '<span class="r14a-chip r14a-estado-' + estado + '">' + esc(NOMBRE_ESTADO[estado]) + '</span>' +
+            '<span class="r14a-chip r14a-estado-' + estado + '">' + esc(estado === 'pendiente' && est.soloLectura ? 'esperando que la apliquen' : NOMBRE_ESTADO[estado]) + '</span>' +
             (estado === 'pendiente' && p.venceEn ? '<span>vence ' + esc(fechaHora(p.venceEn)) + '</span>' : '') +
             '</div>';
         h += '<div class="r14a-prop-tit">' + enLinea(p.titulo || 'Cambio propuesto') + '</div>';
@@ -1135,7 +1492,9 @@
             h += '<div class="r14a-prop-dato">Efecto en la plata: <b>' + esc(txt) + '</b></div>';
         }
 
-        if (estado === 'pendiente') {
+        if (estado === 'pendiente' && est.soloLectura) {
+            h += '<div class="r14a-prop-dato">Esperando que ' + esc(est.duenio || 'quien la pidió') + ' la aplique.</div>';
+        } else if (estado === 'pendiente') {
             h += '<div class="r14a-prop-pie">';
             if (p.requiereTexto) {
                 h += '<div class="r14a-pide">Para aplicar escribí: <code>' + esc(p.requiereTexto) + '</code> (mayúsculas o minúsculas da igual)</div>' +
@@ -1374,6 +1733,22 @@
         const s = t.closest('[data-r14a-sesion]');
         if (s) { e.preventDefault(); elegirSesion(s.getAttribute('data-r14a-sesion')); return; }
 
+        // La barra lateral
+        const fj = t.closest('[data-r14a-fijar]');
+        if (fj) { e.preventDefault(); e.stopPropagation(); const id = fj.getAttribute('data-r14a-fijar'); const c = convDe(id); fijar(id, !(c && c.fijadaEn)); return; }
+        const rn = t.closest('[data-r14a-renombrar]');
+        if (rn) { e.preventDefault(); e.stopPropagation(); renombrarEnLista(rn.getAttribute('data-r14a-renombrar')); return; }
+        const fl = t.closest('[data-r14a-filtro]');
+        if (fl) { e.preventDefault(); ponerFiltro(fl.getAttribute('data-r14a-filtro')); return; }
+        const cv = t.closest('[data-r14a-conv]');
+        if (cv) {
+            e.preventDefault();
+            const id = cv.getAttribute('data-r14a-conv');
+            if (id === est.sesionId) { cerrarLadoAngosto(); return; }
+            elegirSesion(id);
+            return;
+        }
+
         const b = t.closest('[data-r14a-accion]');
         if (!b || b.disabled) return;
         const accion = b.getAttribute('data-r14a-accion');
@@ -1385,6 +1760,10 @@
         else if (accion === 'sesiones') ejecutarLinea('/sesiones', true);
         else if (accion === 'excel') ejecutarLinea('/exportable', true);
         else if (accion === 'ayuda') ejecutarLinea('/ayuda', true);
+        else if (accion === 'lado') alternarLado();
+        else if (accion === 'cerrar-lado') cerrarLadoAngosto();
+        else if (accion === 'renombrar-actual') renombrarActual();
+        else if (accion === 'fijar-actual') { if (est.sesionId) { const c = convDe(est.sesionId); fijar(est.sesionId, !(c && c.fijadaEn)); } }
     }
 
     function alEscribirEnTarjeta(e) {
@@ -1634,8 +2013,8 @@
         };
         lineaHtml('r14a-hola',
             orbe('r14a-orbe-grande') +
-            '<div class="r14a-hola-tit">¿Qué revisamos hoy?</div>' +
-            '<div class="r14a-hola-txt">Pedime en castellano lo que necesites sobre los viajes. Leo el sistema y, si hay algo para cambiar, te muestro el antes → después: nada se cambia hasta que toques <strong>Aplicar</strong>.</div>' +
+            '<div class="r14a-hola-tit">Hola, soy Claudio</div>' +
+            '<div class="r14a-hola-txt">Pedime en castellano lo que necesites sobre los viajes. Leo el sistema y, si hay algo para cambiar, te muestro el antes → después: nada se cambia hasta que toques <strong>Aplicar</strong>. A la izquierda están las conversaciones de todos.</div>' +
             '<div class="r14a-ejemplos">' +
                 ej('¿Por qué el #9434 dice 4:35?', 'De dónde salen las horas de un viaje', 0) +
                 ej('Auditá noviembre', 'Todos los viajes del mes, primero lo que mueve plata', 1) +
@@ -1678,22 +2057,19 @@
         const cambio = (id || null) !== est.sesionId;
         est.sesionId = id || null;
         est.sesionTitulo = titulo || null;
-        ui.titulo.textContent = titulo || (id ? 'Conversación sin título' : 'Conversación nueva');
-        ui.titulo.title = ui.titulo.textContent;
-        // Otra conversacion: su total. Una nueva arranca en cero.
-        if (cambio && !est.trabajando) {
-            if (!id && est.gasto) { est.gasto.conversacion = 0; pintarGasto(); }
-            else if (id) cargarGasto();
-        }
+        pintarCabecera(cambio);
+        pintarLista();
     }
 
     function nuevaConversacion() {
         if (est.trabajando) { linea('aviso', 'Esperá a que termine (o tocá Esc) antes de empezar otra conversación.'); return; }
+        cerrarLadoAngosto();
+        est.soloLectura = false;
+        est.duenio = null;
+        est.costoTurno = 0;
         limpiarPantalla();
         ponerSesion(null, null);
-        est.costoTurno = 0;
-        if (est.gasto) est.gasto.conversacion = 0;
-        pintarGasto();
+        pintarModo();
         bienvenida();
         avisoSinClave();
         enfocar();
@@ -1704,30 +2080,13 @@
         return l.filter(s => s && s.id);
     }
 
+    /** /sesiones: las conversaciones estan en la barra lateral. Se abre y se
+     *  pone el cursor en el buscador. */
     async function mostrarSesiones() {
-        const cargando = linea('tenue', 'Buscando tus conversaciones…');
-        let lista;
-        try {
-            lista = listaDeSesiones(await pedirJson('GET', API + '/sesiones?limite=20'));
-        } catch (e) {
-            cargando.remove();
-            lineaError('No pude traer tus conversaciones: ' + textoDeError(e));
-            return;
-        }
-        cargando.remove();
-        est.sesiones = lista;
-        if (!lista.length) { linea('tenue', 'Todavía no tenés conversaciones guardadas.'); return; }
-        let h = '<div class="r14a-h">Tus conversaciones</div>';
-        lista.forEach(function (s, i) {
-            const actual = s.id === est.sesionId;
-            h += '<button type="button" class="r14a-item" data-r14a-sesion="' + esc(s.id) + '">' +
-                '<span class="r14a-tenue">' + (i + 1) + '.</span>' +
-                '<span class="r14a-item-tit' + (actual ? ' r14a-actual' : '') + '">' + esc(s.titulo || 'Sin título') + (actual ? ' (esta)' : '') + '</span>' +
-                '<span class="r14a-item-fecha">' + esc(fechaHora(s.actualizadaEn || s.creadaEn)) + '</span>' +
-                '</button>';
-        });
-        h += '<div class="r14a-linea r14a-tenue">Tocá una para abrirla, o escribí /sesiones 2.</div>';
-        lineaHtml('r14a-resp', h);
+        if (esAngosta()) ui.caja.classList.add('r14a-lado-abierto');
+        else ui.caja.classList.remove('r14a-sin-lado');
+        await cargarLista();
+        if (ui.buscar) ui.buscar.focus();
     }
 
     async function elegirSesionPorNumero(n) {
@@ -1745,33 +2104,49 @@
     function elegirSesion(id) {
         if (!id) return;
         if (est.trabajando) { linea('aviso', 'Esperá a que termine (o tocá Esc) antes de cambiar de conversación.'); return; }
-        const s = est.sesiones.find(x => x.id === id);
+        const s = convDe(id) || est.sesiones.find(x => x.id === id);
+        cerrarLadoAngosto();
         abrirSesion(id, s ? s.titulo : null);
     }
 
     /** Pinta una conversación guardada: mensajes visibles y propuestas (con su
      *  estado de ahora), en el orden en que pasaron. */
-    async function abrirSesion(id, titulo) {
+    async function abrirSesion(id, titulo, yaTraida) {
+        // De quien es se sabe por la lista: el modo (leer o escribir) va de entrada
+        const c = convDe(id);
+        if (c) { est.soloLectura = !c.esMia; est.duenio = c.usuario || null; }
         limpiarPantalla();
         ponerSesion(id, titulo);
-        const cargando = linea('tenue', 'Cargando la conversación…');
-        let d;
-        try {
-            d = await pedirJson('GET', API + '/sesiones/' + encodeURIComponent(id));
-        } catch (e) {
-            cargando.remove();
-            lineaError('No pude abrir la conversación: ' + textoDeError(e));
-            if (e && e.status === 404) { ponerSesion(null, null); bienvenida(); }
-            return;
+        pintarModo();
+        // "Cargando..." solo si tarda: si llega rapido, no parpadea
+        let cargando = null;
+        const reloj = yaTraida ? null : setTimeout(function () { cargando = linea('tenue', 'Cargando la conversación…'); }, 250);
+        let d = yaTraida || null;
+        if (!d) {
+            try {
+                d = await pedirJson('GET', API + '/sesiones/' + encodeURIComponent(id));
+            } catch (e) {
+                clearTimeout(reloj);
+                if (cargando) cargando.remove();
+                lineaError('No pude abrir la conversación: ' + textoDeError(e));
+                if (e && e.status === 404) { est.soloLectura = false; ponerSesion(null, null); pintarModo(); bienvenida(); }
+                return;
+            }
         }
-        cargando.remove();
+        clearTimeout(reloj);
+        if (cargando) cargando.remove();
         if (est.sesionId !== id) return;   // eligieron otra mientras cargaba
 
         // El servidor devuelve { sesion, mensajes, propuestas, trabajando }
         const mensajes = (d && Array.isArray(d.mensajes)) ? d.mensajes : [];
         const propuestas = (d && Array.isArray(d.propuestas)) ? d.propuestas : [];
         const sesion = d && d.sesion;
-        if (sesion && sesion.titulo) ponerSesion(id, sesion.titulo);
+        // Las de otra persona se leen, no se escriben
+        est.soloLectura = !!(d && d.esMia === false);
+        est.duenio = sesion && sesion.usuario ? sesion.usuario : null;
+        if (sesion && sesion.titulo) est.sesionTitulo = sesion.titulo;
+        pintarCabecera();
+        pintarModo();
 
         const items = [];
         mensajes.forEach(function (m, i) { if (m) items.push({ t: Date.parse(m.creadoEn) || 0, orden: i, m: m }); });
@@ -1781,7 +2156,6 @@
         if (!items.length) {
             bienvenida();
         } else {
-            linea('tenue', 'Conversación: ' + (est.sesionTitulo || 'sin título') + ' · /nueva para empezar otra');
             items.forEach(function (it) {
                 if (it.p) { pintarPropuesta(it.p); return; }
                 const texto = String(it.m.texto == null ? (it.m.visible || '') : it.m.texto);
@@ -1790,8 +2164,11 @@
                 else if (it.m.rol === 'assistant') bloqueRespuesta(texto);
             });
         }
+        est.firma = firmaDe(d);
         if (d && d.trabajando && !est.trabajando) {
-            linea('aviso', 'En esta conversación hay un pedido que todavía se está procesando (quizás desde otra pestaña). Cuando termine, volvé a abrirla con /sesiones para ver la respuesta.');
+            linea('aviso', est.soloLectura
+                ? (est.duenio || 'Quien la abrió') + ' le está preguntando algo a Claudio ahora. La respuesta va a aparecer sola.'
+                : 'En esta conversación hay un pedido que todavía se está procesando (quizás desde otra pestaña). La respuesta va a aparecer sola cuando termine.');
         }
         avisoSinClave();
         bajar();
@@ -1864,10 +2241,10 @@
         est.herramientas.clear();
         est.avatarPuesto = false;
         est.costoTurno = 0;
-        if (ui.valConsulta) { ui.valConsulta.setAttribute('data-valor', '0'); ui.valConsulta.textContent = usd(0); }
         ponerPensando('Pensando…');
-        ui.pantalla.appendChild(ui.pensando);
+        ui.col.appendChild(ui.pensando);
         ui.caja.classList.add('r14a-trabajando');
+        pintarLista();
         ui.boton.setAttribute('aria-label', 'Detener');
         ui.boton.title = 'Cortar lo que estoy haciendo (Esc)';
         clearInterval(est.reloj);
@@ -1888,6 +2265,7 @@
         });
         if (ui.pensando.parentNode) ui.pensando.parentNode.removeChild(ui.pensando);
         ui.caja.classList.remove('r14a-trabajando');
+        pintarLista();
         ui.boton.setAttribute('aria-label', 'Enviar');
         ui.boton.title = 'Enviar (Enter)';
         const activo = document.activeElement;
@@ -1934,7 +2312,13 @@
         switch (e.tipo) {
             case 'sesion':
                 if (e.sesionId && e.sesionId !== est.sesionId) {
-                    ponerSesion(e.sesionId, est.sesionId ? null : est.tituloPendiente);
+                    const titulo = est.sesionId ? null : est.tituloPendiente;
+                    // Aparece arriba en la lista en el momento (despues se confirma)
+                    if (!convDe(e.sesionId)) {
+                        est.lista.unshift({ id: e.sesionId, titulo: titulo, usuario: (typeof localStorage !== 'undefined' && localStorage.getItem('r14.loggedUser')) || 'Vos', esMia: true, actualizadaEn: new Date().toISOString(), fijadaEn: null });
+                        ordenarLista();
+                    }
+                    ponerSesion(e.sesionId, titulo);
                 }
                 break;
             case 'texto':
@@ -1991,17 +2375,10 @@
     }
 
     /** Debajo de la respuesta: cuanto costo, cuanto tardo y cuantos tokens. */
-    function metaDelTurno(uso) {
-        const u = uso && typeof uso === 'object' ? uso : {};
-        const costo = Number(u.costoUsd != null ? u.costoUsd : est.costoTurno) || 0;
-        const tokens = (Number(u.entrada) || 0) + (Number(u.salida) || 0) + (Number(u.cacheLeido) || 0);
-        if (!(costo > 0) && !(tokens > 0)) return;
-        const seg = Math.max(1, Math.round((Date.now() - est.inicioTurno) / 1000));
-        const tiempo = seg >= 60 ? Math.floor(seg / 60) + ' min ' + (seg % 60) + ' s' : seg + ' s';
-        const miles = tokens >= 1000 ? (tokens / 1000).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + ' mil tokens' : tokens + ' tokens';
-        lineaHtml('r14a-meta', '<span class="r14a-meta-plata">' + esc(usd(costo)) + '</span><span>' + esc(tiempo) + '</span><span>·</span><span>' + esc(miles) + '</span>');
-        // Lo que dice el servidor manda (suma lo de otras pestanias y personas)
-        setTimeout(cargarGasto, 400);
+    /** Al terminar un pedido: se confirman con el servidor el total gastado y
+     *  la lista (el titulo nuevo, el orden). */
+    function metaDelTurno() {
+        setTimeout(function () { cargarGasto(); cargarLista(); }, 400);
     }
 
     /** Un bloque SSE ("event: x\ndata: {...}") -> evento. */
@@ -2074,6 +2451,10 @@
     async function enviar(texto, extra) {
         if (est.trabajando) {
             linea('aviso', 'Todavía estoy con el pedido anterior. Esperá a que termine o tocá Esc para detenerlo.');
+            return;
+        }
+        if (est.soloLectura) {
+            linea('aviso', 'Esta conversación es de ' + (est.duenio || 'otra persona') + '. Empezá una nueva para preguntarle algo a Claudio.');
             return;
         }
         lineaYo(texto);
@@ -2157,25 +2538,47 @@
         if (est.config.__aviso) linea('aviso', est.config.__aviso);
         ponerModelo(est.config.modelo);
         cargarGasto();
+        empezarRefresco();
 
-        // La ultima conversacion de la persona, si tiene
-        let ultima = null;
-        try {
-            const lista = listaDeSesiones(await pedirJson('GET', API + '/sesiones?limite=20'));
-            est.sesiones = lista;
-            ultima = lista[0] || null;
-        } catch (_) {
-            ultima = null;
-        }
-        if (ultima) {
-            await abrirSesion(ultima.id, ultima.titulo || null);
-        } else {
-            bienvenida();
-            avisoSinClave();
-        }
+        // Como Claude de escritorio: arranca en una conversacion nueva, con
+        // todas las anteriores (de todos) en la barra lateral.
+        await cargarLista();
+        est.sesiones = est.lista.filter(function (x) { return x.esMia; });
+        bienvenida();
+        avisoSinClave();
         if (est.config && est.config.limiteDiario && est.config.usadosHoy != null && est.config.usadosHoy >= est.config.limiteDiario) {
             linea('aviso', 'Hoy ya usaste los ' + est.config.limiteDiario + ' mensajes del día. Mañana se renueva.');
         }
+    }
+
+    /** Lo que cambia en una conversacion: cuantos mensajes y como estan sus propuestas. */
+    function firmaDe(d) {
+        const m = d && Array.isArray(d.mensajes) ? d.mensajes.length : 0;
+        const p = d && Array.isArray(d.propuestas) ? d.propuestas.map(function (x) { return x && (x.id + ':' + x.estado); }).join(',') : '';
+        return m + '|' + p + '|' + (d && d.trabajando ? 1 : 0);
+    }
+
+    /** Cada 20 segundos, mientras Claudio esta a la vista: conversaciones nuevas
+     *  de los demas, el total, y si estoy leyendo la de otra persona, lo nuevo
+     *  que haya en ella (se dibuja sola, sin recargar). */
+    function empezarRefresco() {
+        if (est.refresco) return;
+        est.refresco = setInterval(async function () {
+            const vista = document.getElementById('view-asistente');
+            if (document.hidden || !ui.caja || ui.caja.offsetParent === null || (vista && vista.classList.contains('hidden'))) return;
+            if (est.trabajando || est.editandoLista) return;
+            cargarLista();
+            cargarGasto();
+            if (est.soloLectura && est.sesionId) {
+                try {
+                    const id = est.sesionId;
+                    const d = await pedirJson('GET', API + '/sesiones/' + encodeURIComponent(id));
+                    if (est.sesionId === id && firmaDe(d) !== est.firma) {
+                        await abrirSesion(id, est.sesionTitulo, d);
+                    }
+                } catch (_) { /* sin red: la proxima */ }
+            }
+        }, 20000);
     }
 
     function abrir() {

@@ -273,7 +273,12 @@ export function registrarRutasAsistente(
         try {
             const usuario = usuarioDe(req);
             const limite = parseInt(String((req.query && req.query.limite) || ''), 10);
-            const sesiones = await almacen.listarSesiones(usuario, isFinite(limite) && limite > 0 ? limite : 50);
+            const todas = String((req.query && req.query.todas) || '') === '1';
+            // Claudio: todos ven las conversaciones de todos (para leerlas)
+            const lista = todas
+                ? await almacen.listarTodas(isFinite(limite) && limite > 0 ? limite : 200)
+                : await almacen.listarSesiones(usuario, isFinite(limite) && limite > 0 ? limite : 50);
+            const sesiones = lista.map((s) => ({ ...s, esMia: esDeLaPersona({ usuarioId: s.usuarioId ?? null, usuario: s.usuario }, usuario) }));
             enviar(res, 200, { sesiones });
         } catch (e) {
             console.error('[asistente] listar sesiones:', paraElLog(e));
@@ -294,21 +299,44 @@ export function registrarRutasAsistente(
         }
     });
 
+    // ── Renombrar o fijar una conversacion (cualquiera de la oficina: son de todos) ──
+    app.patch(BASE + '/sesiones/:id', requireAuth, soloOficina, async (req: any, res: any) => {
+        try {
+            const id = String((req.params && req.params.id) || '').trim();
+            const s = id ? await almacen.obtenerSesion(id) : null;
+            if (!s) return fallar(res, 404, 'No encontré esa conversación.');
+            const cuerpo = req.body && typeof req.body === 'object' ? req.body : {};
+            if (cuerpo.titulo !== undefined) {
+                const t = tituloDe(textoDe(cuerpo.titulo));
+                if (!t) return fallar(res, 400, 'Escribí un nombre para la conversación.');
+                await almacen.renombrarSesion(s.id, t);
+            }
+            if (cuerpo.fijada !== undefined) await almacen.fijarSesion(s.id, !!cuerpo.fijada);
+            const nueva = await almacen.obtenerSesion(s.id);
+            enviar(res, 200, { sesion: nueva ? { ...nueva, esMia: esDeLaPersona(nueva, usuarioDe(req)) } : null });
+        } catch (e) {
+            console.error('[asistente] cambiar sesion:', paraElLog(e));
+            fallar(res, 500, 'No pude guardar el cambio. ' + mensajeDeError(e));
+        }
+    });
+
     // ── Abrir una conversacion: lo que se ve y sus propuestas ──
     app.get(BASE + '/sesiones/:id', requireAuth, soloOficina, async (req: any, res: any) => {
         try {
             const usuario = usuarioDe(req);
             const id = String((req.params && req.params.id) || '').trim();
             const s = id ? await almacen.obtenerSesion(id) : null;
-            if (!s || !esDeLaPersona(s, usuario)) return fallar(res, 404, 'No encontré esa conversación.');
+            if (!s) return fallar(res, 404, 'No encontré esa conversación.');
             const [mensajes, propuestas] = await Promise.all([
                 almacen.mensajesVisibles(s.id),
                 almacen.propuestasDeSesion(s.id),
             ]);
             const sesion: SesionResumen = {
                 id: s.id, titulo: s.titulo, usuario: s.usuario, creadaEn: s.creadaEn, actualizadaEn: s.actualizadaEn,
+                fijadaEn: s.fijadaEn ?? null,
             };
-            enviar(res, 200, { sesion, mensajes, propuestas, trabajando: turnos.has(s.id) });
+            // esMia: si la puede seguir (las ajenas se leen, no se escriben)
+            enviar(res, 200, { sesion, mensajes, propuestas, trabajando: turnos.has(s.id), esMia: esDeLaPersona(s, usuario) });
         } catch (e) {
             console.error('[asistente] abrir sesion:', paraElLog(e));
             fallar(res, 500, 'No pude abrir la conversación. ' + mensajeDeError(e));

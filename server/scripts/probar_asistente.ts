@@ -806,6 +806,24 @@ async function parteAlmacen(): Promise<void> {
     await alm.renombrarSesion(s1.id, 'Nuevo nombre');
     const o1b = await alm.obtenerSesion(s1.id);
     esperar('renombrarSesion', !!o1b && o1b.titulo === 'Nuevo nombre', o1b);
+
+    // Claudio: la lista de TODOS, con las fijadas arriba
+    const todas0 = await alm.listarTodas();
+    esperar('listarTodas trae tambien las de otra persona', todas0.some((s) => s.id === s3.id) && todas0.some((s) => s.id === s1.id), todas0.map((s) => s.usuario));
+    const antesDeFijar = (await alm.obtenerSesion(s1.id))!.actualizadaEn;
+    await alm.fijarSesion(s1.id, true);
+    const todas1 = await alm.listarTodas();
+    esperar('fijarSesion: la fijada queda primera', todas1[0].id === s1.id && !!todas1[0].fijadaEn, todas1.map((s) => [s.titulo, s.fijadaEn]));
+    esperar('fijarSesion no la mueve de fecha', (await alm.obtenerSesion(s1.id))!.actualizadaEn === antesDeFijar);
+    await alm.fijarSesion(s1.id, false);
+    esperar('desfijar', !(await alm.listarTodas()).find((s) => s.id === s1.id)!.fijadaEn);
+    {
+        // El total gastado es de todos, de siempre
+        await alm.agregarMensaje(s3.id, { rol: 'assistant', contenido: 'r', visible: 'r', costoUsd: 0.25 });
+        await alm.agregarMensaje(s1.id, { rol: 'assistant', contenido: 'r', visible: 'r', costoUsd: 0.5 });
+        const g = await alm.gasto(USUARIO, s1.id);
+        esperar('gasto: total de todos 0,75; la conversacion 0,5; lo de la persona hoy 0,5', Math.abs(g.total - 0.75) < 1e-9 && Math.abs((g.conversacion || 0) - 0.5) < 1e-9 && Math.abs(g.hoyVos - 0.5) < 1e-9, g);
+    }
     await esperarError('agregarMensaje a una sesion que no existe tira error', () => alm.agregarMensaje('no-existe', { rol: 'user', contenido: 'x' }));
     esperar('mensajesParaApi de una que no existe -> []', (await alm.mensajesParaApi('no-existe')).length === 0);
     void s3;
@@ -1644,7 +1662,20 @@ async function parteRutas(): Promise<void> {
             ses.status === 200 && vis.length === 2 && vis[0] === 'user: ¿Qué controles tiene la auditoría?' && vis[1].indexOf('assistant: Hay 19') === 0, vis);
         esperar('conversacion: titulo = principio del pedido, trabajando false',
             ses.d && ses.d.sesion && ses.d.sesion.titulo === '¿Qué controles tiene la auditoría?' && ses.d.trabajando === false, ses.d && ses.d.sesion);
-        esperar('conversacion: otra persona no la ve (404)', (await pedir('GET', '/sesiones/' + sid, 'ana')).status === 404);
+        {
+            // Claudio: otra persona la puede LEER (esMia false); la duenia, esMia true
+            const ajena = await pedir('GET', '/sesiones/' + sid, 'ana');
+            esperar('conversacion: otra persona la lee, marcada como ajena', ajena.status === 200 && ajena.d && ajena.d.esMia === false && Array.isArray(ajena.d.mensajes) && ajena.d.mensajes.length === 2, ajena.d);
+            esperar('conversacion: para quien la abrio es suya', ses.d && ses.d.esMia === true, ses.d && ses.d.esMia);
+            const todasAna = await pedir('GET', '/sesiones?todas=1', 'ana');
+            const item = todasAna.d && Array.isArray(todasAna.d.sesiones) ? todasAna.d.sesiones.find((x: any) => x.id === sid) : null;
+            esperar('sesiones?todas=1: otra persona la ve en la lista, como ajena', !!item && item.esMia === false, todasAna.d);
+            const fijar = await pedir('PATCH', '/sesiones/' + sid, 'ana', { fijada: true, titulo: 'Controles de la auditoría' });
+            esperar('PATCH: se fija y se renombra', fijar.status === 200 && fijar.d && fijar.d.sesion && !!fijar.d.sesion.fijadaEn && fijar.d.sesion.titulo === 'Controles de la auditoría', fijar.d);
+            await pedir('PATCH', '/sesiones/' + sid, 'ana', { fijada: false, titulo: '¿Qué controles tiene la auditoría?' });
+            const vacio = await pedir('PATCH', '/sesiones/' + sid, 'ana', { titulo: '   ' });
+            esperar('PATCH: un nombre vacio no se acepta (400)', vacio.status === 400, vacio);
+        }
         const lista = await pedir('GET', '/sesiones?limite=5', 'juan');
         esperar('sesiones: { sesiones: [...] } con la nueva primero', lista.d && Array.isArray(lista.d.sesiones) && lista.d.sesiones[0].id === sid, lista.d);
         esperar('estado: usadosHoy = 1 (los resultados de herramientas no cuentan)', (await pedir('GET', '/estado', 'juan')).d.usadosHoy === 1);

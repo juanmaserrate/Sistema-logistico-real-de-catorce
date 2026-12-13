@@ -167,6 +167,9 @@ export interface SesionResumen {
     usuario: string;
     creadaEn: string;
     actualizadaEn: string;
+    /** Cuando se fijo arriba (null = no esta fijada) */
+    fijadaEn?: string | null;
+    usuarioId?: string | null;
 }
 
 /** Lo gastado en la IA, en dolares. */
@@ -175,6 +178,8 @@ export interface GastoAsistente {
     mesVos: number;
     hoyTodos: number;
     mesTodos: number;
+    /** Todo lo gastado desde que existe el asistente, de todos */
+    total: number;
     /** De la conversacion pedida (null si no se pidio) */
     conversacion: number | null;
 }
@@ -185,7 +190,12 @@ export interface AlmacenAsistente {
     crearSesion(usuario: UsuarioAsistente, titulo?: string | null): Promise<SesionResumen>;
     listarSesiones(usuario: UsuarioAsistente, limite?: number): Promise<SesionResumen[]>;
     obtenerSesion(id: string): Promise<(SesionResumen & { usuarioId: string | null }) | null>;
+    /** Las conversaciones de TODOS (Claudio las muestra a todos): las fijadas
+     *  primero, despues la ultima tocada. */
+    listarTodas(limite?: number): Promise<SesionResumen[]>;
     renombrarSesion(id: string, titulo: string): Promise<void>;
+    /** Fija o desfija. No cambia la fecha de actualizacion (no la mueve en la lista). */
+    fijarSesion(id: string, fijada: boolean): Promise<void>;
     /** en orden, contenido tal cual se guardo */
     mensajesParaApi(sesionId: string): Promise<Array<{ rol: RolMensaje; contenido: any }>>;
     mensajesVisibles(sesionId: string): Promise<Array<{ rol: RolMensaje; texto: string; creadoEn: string }>>;
