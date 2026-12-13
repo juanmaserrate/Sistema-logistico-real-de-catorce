@@ -374,7 +374,7 @@
     // Claudio: una app adentro de la pagina, al estilo de Claude de escritorio.
     // Usa los colores y letras de la pagina (sus variables de planificacion.css),
     // asi tambien queda bien en modo oscuro. Lo que se mueve usa transform y
-    // opacidad, dura menos de 300 ms (salvo el orbe, que es ambiente) y se
+    // opacidad, dura menos de 300 ms (salvo el camioncito del logo, que es ambiente) y se
     // apaga si el sistema pide menos movimiento.
 
     function inyectarCss() {
@@ -453,17 +453,37 @@
 .r14a-delta{position:absolute;right:12px;top:10px;font-size:11px;font-weight:800;color:var(--a-pri);background:var(--a-tarjeta);border-radius:999px;padding:1px 8px;box-shadow:0 4px 10px rgba(69,30,187,.15);pointer-events:none;animation:r14a-sube 1.15s var(--a-curva) forwards;font-variant-numeric:tabular-nums}
 @keyframes r14a-sube{0%{opacity:0;transform:translateY(8px) scale(.9)}18%{opacity:1;transform:translateY(0) scale(1)}70%{opacity:1}100%{opacity:0;transform:translateY(-14px) scale(.98)}}
 .r14a-velo{display:none}
-/* ── El orbe ── */
-.r14a-orbe{position:relative;flex:none;width:34px;height:34px;border-radius:50%;overflow:hidden;box-shadow:0 6px 16px rgba(69,30,187,.28);isolation:isolate}
-.r14a-orbe::before{content:"";position:absolute;inset:-30%;background:conic-gradient(from 0deg,#451ebb,#7c3aed,#22d3ee,#5d3fd3,#c026d3,#451ebb);animation:r14a-gira 14s linear infinite;will-change:transform}
-.r14a-orbe::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.85),rgba(255,255,255,0) 45%),radial-gradient(circle at 70% 80%,rgba(0,0,0,.18),rgba(0,0,0,0) 55%)}
-.r14a-trabajando .r14a-orbe::before{animation-duration:2.2s}
-.r14a-trabajando .r14a-lado-cab .r14a-orbe{animation:r14a-respira 1.6s ease-in-out infinite}
+/* ── El logo: un camioncito que anda por la ruta ──
+   Anda tranquilo en la barra lateral, la bienvenida y "pensando"; mientras
+   Claudio trabaja acelera y le salen rayitas de viento. Al lado de cada
+   respuesta queda quieto, para que la conversacion no se llene de cosas
+   moviendose. (La barra de arriba tiene su copia en planificacion.css.) */
+.r14a-orbe{position:relative;flex:none;width:34px;height:34px;border-radius:50%;overflow:hidden;isolation:isolate;box-shadow:0 6px 16px rgba(69,30,187,.28);background:linear-gradient(140deg,#7c5cf0 0%,#5d3fd3 48%,#3a179e 100%)}
+.r14a-orbe::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 30% 20%,rgba(255,255,255,.32),rgba(255,255,255,0) 52%);pointer-events:none}
 .r14a-orbe-chico{width:28px;height:28px;box-shadow:0 4px 10px rgba(69,30,187,.22)}
-.r14a-orbe-chico::before{animation-duration:9s}
 .r14a-orbe-grande{width:76px;height:76px;box-shadow:0 20px 44px rgba(69,30,187,.30)}
+.r14a-logo{position:absolute;inset:0;width:100%;height:100%;display:block}
+.r14a-logo-camino{fill:none;stroke:rgba(255,255,255,.5);stroke-width:1.3;stroke-linecap:round;stroke-dasharray:3.5 3.5}
+.r14a-logo-cuerpo{fill:#fff}
+.r14a-logo-vidrio{fill:#5d3fd3;opacity:.6}
+.r14a-logo-rueda{transform-box:fill-box;transform-origin:center}
+.r14a-logo-rueda circle{fill:#2b1479;stroke:#fff;stroke-width:1.3}
+.r14a-logo-rueda path,.r14a-logo-viento path{fill:none;stroke:#fff;stroke-linecap:round}
+.r14a-logo-rueda path{stroke-width:1.1}
+.r14a-logo-viento path{stroke-width:1.2;opacity:0}
+.r14a-orbe-anda .r14a-logo-camino{animation:r14a-camino 1.4s linear infinite}
+.r14a-orbe-anda .r14a-logo-rueda{animation:r14a-rueda 3.2s linear infinite}
+.r14a-orbe-anda .r14a-logo-cuerpo{animation:r14a-traqueteo .7s ease-in-out infinite}
+.r14a-trabajando .r14a-orbe-anda .r14a-logo-camino,.r14a-pensando .r14a-logo-camino{animation-duration:.45s}
+.r14a-trabajando .r14a-orbe-anda .r14a-logo-rueda,.r14a-pensando .r14a-logo-rueda{animation-duration:1s}
+.r14a-trabajando .r14a-orbe-anda .r14a-logo-cuerpo,.r14a-pensando .r14a-logo-cuerpo{animation-duration:.3s}
+.r14a-trabajando .r14a-orbe-anda .r14a-logo-viento path,.r14a-pensando .r14a-logo-viento path{animation:r14a-viento .55s linear infinite}
+.r14a-trabajando .r14a-orbe-anda .r14a-logo-viento path+path,.r14a-pensando .r14a-logo-viento path+path{animation-delay:.27s}
+@keyframes r14a-camino{to{stroke-dashoffset:7}}
+@keyframes r14a-rueda{to{transform:rotate(360deg)}}
+@keyframes r14a-traqueteo{0%,100%{transform:translateY(0)}50%{transform:translateY(-.5px)}}
+@keyframes r14a-viento{0%{opacity:0;transform:translateX(2px)}35%{opacity:.9}100%{opacity:0;transform:translateX(-3px)}}
 @keyframes r14a-gira{to{transform:rotate(360deg)}}
-@keyframes r14a-respira{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
 /* ── Principal ── */
 .r14a-principal{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--a-tarjeta)}
 .r14a-cab{display:flex;align-items:center;gap:8px;height:58px;padding:0 14px 0 16px;border-bottom:1px solid var(--a-gris2);flex:none}
@@ -517,7 +537,6 @@
 .r14a-error{margin:8px 0 8px 40px;background:rgba(225,29,72,.08);color:#9F1239;border-radius:12px;padding:8px 12px;font-size:13px;white-space:pre-wrap;animation:r14a-entra .24s var(--a-curva) both,r14a-tiembla .3s ease-out .1s}
 [data-theme="dark"] .r14a-error{color:var(--a-rojo)}
 .r14a-pensando{display:flex;align-items:center;gap:10px;margin:12px 0 4px;font-size:12.5px;color:var(--a-tenue);white-space:nowrap}
-.r14a-pensando .r14a-orbe::before{animation-duration:1.6s}
 .r14a-puntos{display:inline-flex;gap:4px}
 .r14a-puntos i{width:6px;height:6px;border-radius:50%;background:var(--a-pri);opacity:.35;animation:r14a-punto 1.1s ease-in-out infinite}
 .r14a-puntos i:nth-child(2){animation-delay:.15s}.r14a-puntos i:nth-child(3){animation-delay:.3s}
@@ -689,8 +708,23 @@
         subir: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>',
     };
 
+    // El logo de Claudio: un camioncito de reparto sobre la ruta (dibujo en
+    // 32x32; los estilos y el movimiento estan en .r14a-logo-* mas arriba).
+    // La misma figura esta copiada en planificacion.html (barra de arriba).
+    const LOGO = '<svg class="r14a-logo" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><g transform="translate(0 -1.2)">' +
+        '<path class="r14a-logo-camino" d="M-4 24.6H36"/>' +
+        '<g class="r14a-logo-viento"><path d="M1.6 13h2.8"/><path d="M.8 16.6h3.2"/></g>' +
+        '<g class="r14a-logo-cuerpo"><rect x="5.5" y="10" width="13" height="10.4" rx="1.6"/>' +
+            '<path d="M19.4 13.1h3.5c.5 0 .9.2 1.2.6l2.3 3.1c.2.3.3.6.3 1v2.1c0 .3-.2.5-.5.5h-6.8z"/>' +
+            '<path class="r14a-logo-vidrio" d="M20.7 14.5h2l1.7 2.3h-3.7z"/></g>' +
+        '<g class="r14a-logo-rueda"><circle cx="10" cy="20.9" r="2.5"/><path d="M10 19.6v2.6"/></g>' +
+        '<g class="r14a-logo-rueda"><circle cx="22.9" cy="20.9" r="2.5"/><path d="M22.9 19.6v2.6"/></g>' +
+        '</g></svg>';
+
+    /** El logo en su circulo. Clases: r14a-orbe-chico / r14a-orbe-grande
+     *  (tamaño) y r14a-orbe-anda (el camioncito se mueve). */
     function orbe(clase) {
-        return '<span class="r14a-orbe' + (clase ? ' ' + clase : '') + '" aria-hidden="true"></span>';
+        return '<span class="r14a-orbe' + (clase ? ' ' + clase : '') + '" aria-hidden="true">' + LOGO + '</span>';
     }
 
     function menosMovimiento() {
@@ -1097,7 +1131,7 @@
         try { if (localStorage.getItem(LS_LADO) === 'oculta') caja.classList.add('r14a-sin-lado'); } catch (_) { /* nada */ }
         caja.innerHTML =
             '<aside class="r14a-lado" aria-label="Conversaciones"><div class="r14a-lado-in">' +
-                '<div class="r14a-lado-cab">' + orbe() + '<span class="r14a-marca">Claudio</span>' +
+                '<div class="r14a-lado-cab">' + orbe('r14a-orbe-anda') + '<span class="r14a-marca">Claudio</span>' +
                     '<button type="button" class="r14a-icono-btn" data-r14a-accion="lado" title="Ocultar las conversaciones" aria-label="Ocultar las conversaciones">' + ICONO.lado + '</button></div>' +
                 '<button type="button" class="r14a-nueva" data-r14a-accion="nueva">' + ICONO.nueva + 'Nueva conversación</button>' +
                 '<label class="r14a-buscar">' + ICONO.buscar + '<input type="text" data-r14a="buscar" placeholder="Buscar conversaciones" autocomplete="off" spellcheck="false" aria-label="Buscar conversaciones"></label>' +
@@ -1160,7 +1194,7 @@
 
         ui.pensando = document.createElement('div');
         ui.pensando.className = 'r14a-pensando';
-        ui.pensando.innerHTML = orbe('r14a-orbe-chico') + '<span class="r14a-puntos" aria-hidden="true"><i></i><i></i><i></i></span><span class="r14a-pensando-txt" data-r14a="pensando"></span>';
+        ui.pensando.innerHTML = orbe('r14a-orbe-chico r14a-orbe-anda') + '<span class="r14a-puntos" aria-hidden="true"><i></i><i></i><i></i></span><span class="r14a-pensando-txt" data-r14a="pensando"></span>';
         ui.pensandoTexto = ui.pensando.querySelector('[data-r14a="pensando"]');
 
         caja.addEventListener('click', alClick);
@@ -2012,7 +2046,7 @@
                 '<small>' + esc(que) + '</small></button>';
         };
         lineaHtml('r14a-hola',
-            orbe('r14a-orbe-grande') +
+            orbe('r14a-orbe-grande r14a-orbe-anda') +
             '<div class="r14a-hola-tit">Hola, soy Claudio</div>' +
             '<div class="r14a-hola-txt">Pedime en castellano lo que necesites sobre los viajes. Leo el sistema y, si hay algo para cambiar, te muestro el antes → después: nada se cambia hasta que toques <strong>Aplicar</strong>. A la izquierda están las conversaciones de todos.</div>' +
             '<div class="r14a-ejemplos">' +

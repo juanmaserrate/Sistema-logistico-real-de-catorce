@@ -34,7 +34,7 @@
          Plan gratuito: 50k cargas de mapa/mes. -->
     <script src="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.js"></script>
     <link href="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.css" rel="stylesheet">
-    <link rel="stylesheet" href="/css/planificacion.css?v=20261213b">
+    <link rel="stylesheet" href="/css/planificacion.css?v=20261213c">
     <!-- Capa de movimiento: solo COMO aparecen las cosas, nada de colores ni
          tamanos. Sacando estas dos lineas (y el script de abajo) el sistema
          queda exactamente como estaba. -->
@@ -43,7 +43,7 @@
     <script src="/js/r14-notifications.js?v=20261105"></script>
     <script src="/js/r14-motion.js?v=20261105"></script>
     <!-- Asistente IA de viajes: pinta la consola dentro de #asistente-root -->
-    <script src="/js/r14-asistente.js?v=20261213e" defer></script>
+    <script src="/js/r14-asistente.js?v=20261213f" defer></script>
 </head>
 <body class="flex h-screen overflow-hidden flex-col">
 
@@ -188,7 +188,7 @@
                         </div>
                     </div>
                     <!-- Claudio: el asistente IA, modulo propio (no esta adentro de un menu) -->
-                    <a href="#asistente" id="btn-asistente" class="nav-menu-btn nav-claudio" title="Claudio, el asistente IA de viajes"><span class="nav-claudio-orbe" aria-hidden="true"></span><span>Claudio</span></a>
+                    <a href="#asistente" id="btn-asistente" class="nav-menu-btn nav-claudio" title="Claudio, el asistente IA de viajes"><span class="nav-claudio-orbe" aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><g transform="translate(0 -1.2)"><path class="ncl-camino" d="M-4 24.6H36"/><g class="ncl-cuerpo"><rect x="5.5" y="10" width="13" height="10.4" rx="1.6"/><path d="M19.4 13.1h3.5c.5 0 .9.2 1.2.6l2.3 3.1c.2.3.3.6.3 1v2.1c0 .3-.2.5-.5.5h-6.8z"/><path class="ncl-vidrio" d="M20.7 14.5h2l1.7 2.3h-3.7z"/></g><g class="ncl-rueda"><circle cx="10" cy="20.9" r="2.5"/></g><g class="ncl-rueda"><circle cx="22.9" cy="20.9" r="2.5"/></g></g></svg></span><span>Claudio</span></a>
                 </nav>
                 <div class="flex items-center gap-1 shrink-0">
                     <button type="button" id="btn-refrescar" onclick="refrescarPantalla()" title="Actualizar los datos de esta pantalla"
