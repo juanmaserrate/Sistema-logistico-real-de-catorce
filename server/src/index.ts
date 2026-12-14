@@ -9014,6 +9014,16 @@ app.get('/api/admin/asistente-consumo', async (req: any, res: any) => {
             herramientas: Record<string, number>; resultadosLetras: number;
             resultadoMasGrande: { herramienta: string; letras: number } | null;
             pensamientoBloques: number; sistemaLetras: number;
+            /** Cada llamada a la IA: lo que costo, el tamanio de lo que leyo y lo que escribio */
+            porLlamada: Array<{ costoUsd: number; contextoTokens: number; salidaTokens: number; minutoDesdeAnterior: number | null }>;
+        };
+        // Todas las llamadas en orden de tiempo (de todas las conversaciones):
+        // el cache de la IA dura 5 minutos y es de todos.
+        const tiempos = filas.filter((x) => x.rol === 'assistant').map((x) => x.creadoEn.getTime()).sort((a, b) => a - b);
+        const minutosDesdeLaAnterior = (t: number): number | null => {
+            let ant: number | null = null;
+            for (const x of tiempos) { if (x < t) ant = x; else break; }
+            return ant === null ? null : Math.round((t - ant) / 6000) / 10;
         };
         const consultas: Consulta[] = [];
         let actual: Consulta | null = null;
@@ -9028,7 +9038,7 @@ app.get('/api/admin/asistente-consumo', async (req: any, res: any) => {
                 actual = {
                     sesionId: f.sesionId, fecha: f.creadoEn.toISOString(), usuario: f.usuario, pregunta: texto.slice(0, 90),
                     llamadas: 0, costoUsd: 0, contextoMaxTokens: 0, salidaTokens: 0, herramientas: {}, resultadosLetras: 0,
-                    resultadoMasGrande: null, pensamientoBloques: 0, sistemaLetras: 0,
+                    resultadoMasGrande: null, pensamientoBloques: 0, sistemaLetras: 0, porLlamada: [],
                 };
                 consultas.push(actual);
                 continue;
@@ -9040,6 +9050,13 @@ app.get('/api/admin/asistente-consumo', async (req: any, res: any) => {
                 actual.costoUsd += Number(f.costoUsd) || 0;
                 actual.contextoMaxTokens = Math.max(actual.contextoMaxTokens, Number(f.tokensEntrada) || 0);
                 actual.salidaTokens += Number(f.tokensSalida) || 0;
+                const t = f.creadoEn.getTime();
+                actual.porLlamada.push({
+                    costoUsd: Math.round((Number(f.costoUsd) || 0) * 10000) / 10000,
+                    contextoTokens: Number(f.tokensEntrada) || 0, salidaTokens: Number(f.tokensSalida) || 0,
+                    // minutos desde la llamada anterior (de cualquier conversacion): mas de 5 = el cache ya vencio
+                    minutoDesdeAnterior: minutosDesdeLaAnterior(t),
+                });
                 for (const b of bs) {
                     if (b && b.type === 'tool_use') { actual.herramientas[b.name] = (actual.herramientas[b.name] || 0) + 1; nombrePorId.set(b.id, b.name); }
                     if (b && (b.type === 'thinking' || b.type === 'redacted_thinking')) actual.pensamientoBloques++;
