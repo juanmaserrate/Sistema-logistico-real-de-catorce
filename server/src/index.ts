@@ -8988,6 +8988,94 @@ app.get('/api/admin/cuentas', async (req: any, res: any) => {
     }
 });
 
+/** Por que cuesta lo que cuesta cada consulta a Claudio. Solo lee: no
+ *  devuelve las respuestas, solo numeros, nombres de herramientas y el
+ *  principio de la pregunta para reconocerla.
+ *  Una "consulta" = lo que la persona escribio + todas las llamadas a la IA
+ *  hasta que contesto (cada vuelta con herramientas es otra llamada).
+ *  GET /api/admin/asistente-consumo?key=...&dias=7 */
+app.get('/api/admin/asistente-consumo', async (req: any, res: any) => {
+    if (req.query.key !== 'r14-basestop-2026') return res.status(403).json({ error: 'Forbidden' });
+    try {
+        const dias = Math.min(Math.max(Number(req.query.dias) || 7, 1), 90);
+        const desde = new Date(Date.now() - dias * 86400000);
+        const filas = await prisma.asistenteMensaje.findMany({
+            where: { creadoEn: { gte: desde } },
+            orderBy: [{ sesionId: 'asc' }, { orden: 'asc' }],
+            select: { sesionId: true, orden: true, rol: true, contenido: true, tokensEntrada: true, tokensSalida: true, costoUsd: true, modelo: true, creadoEn: true, usuario: true },
+        });
+        const bloques = (c: string): any[] => {
+            try { const v = JSON.parse(c); return Array.isArray(v) ? v : (typeof v === 'string' ? [{ type: 'text', text: v }] : []); } catch { return [{ type: 'text', text: c }]; }
+        };
+        const largo = (x: any): number => (typeof x === 'string' ? x.length : JSON.stringify(x ?? '').length);
+        type Consulta = {
+            sesionId: string; fecha: string; usuario: string | null; pregunta: string;
+            llamadas: number; costoUsd: number; contextoMaxTokens: number; salidaTokens: number;
+            herramientas: Record<string, number>; resultadosLetras: number;
+            resultadoMasGrande: { herramienta: string; letras: number } | null;
+            pensamientoBloques: number; sistemaLetras: number;
+        };
+        const consultas: Consulta[] = [];
+        let actual: Consulta | null = null;
+        let sesionAnterior = '';
+        const nombrePorId = new Map<string, string>();
+        for (const f of filas) {
+            const bs = bloques(f.contenido);
+            const esResultado = f.rol === 'user' && bs.some((b) => b && b.type === 'tool_result');
+            if (f.sesionId !== sesionAnterior) { sesionAnterior = f.sesionId; actual = null; nombrePorId.clear(); }
+            if (f.rol === 'user' && !esResultado) {
+                const texto = bs.filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join(' ').replace(/\s+/g, ' ').trim();
+                actual = {
+                    sesionId: f.sesionId, fecha: f.creadoEn.toISOString(), usuario: f.usuario, pregunta: texto.slice(0, 90),
+                    llamadas: 0, costoUsd: 0, contextoMaxTokens: 0, salidaTokens: 0, herramientas: {}, resultadosLetras: 0,
+                    resultadoMasGrande: null, pensamientoBloques: 0, sistemaLetras: 0,
+                };
+                consultas.push(actual);
+                continue;
+            }
+            if (!actual) continue;
+            if (f.rol === 'system') { actual.sistemaLetras += largo(f.contenido); continue; }
+            if (f.rol === 'assistant') {
+                actual.llamadas++;
+                actual.costoUsd += Number(f.costoUsd) || 0;
+                actual.contextoMaxTokens = Math.max(actual.contextoMaxTokens, Number(f.tokensEntrada) || 0);
+                actual.salidaTokens += Number(f.tokensSalida) || 0;
+                for (const b of bs) {
+                    if (b && b.type === 'tool_use') { actual.herramientas[b.name] = (actual.herramientas[b.name] || 0) + 1; nombrePorId.set(b.id, b.name); }
+                    if (b && (b.type === 'thinking' || b.type === 'redacted_thinking')) actual.pensamientoBloques++;
+                }
+                continue;
+            }
+            if (esResultado) {
+                for (const b of bs) {
+                    if (!b || b.type !== 'tool_result') continue;
+                    const l = largo(b.content);
+                    actual.resultadosLetras += l;
+                    const h = nombrePorId.get(b.tool_use_id) || '?';
+                    if (!actual.resultadoMasGrande || l > actual.resultadoMasGrande.letras) actual.resultadoMasGrande = { herramienta: h, letras: l };
+                }
+            }
+        }
+        const conCosto = consultas.filter((c) => c.costoUsd > 0);
+        const total = conCosto.reduce((a, c) => a + c.costoUsd, 0);
+        const ordenados = conCosto.map((c) => c.costoUsd).sort((a, b) => a - b);
+        const mediana = ordenados.length ? ordenados[Math.floor(ordenados.length / 2)] : 0;
+        // Lo que se fue en lo que escribio/penso la IA (salida, US$ 20 el millon en Opus 5.5)
+        const salidaUsd = conCosto.reduce((a, c) => a + c.salidaTokens * 20 / 1e6, 0);
+        res.json({
+            dias, consultas: consultas.length, conCosto: conCosto.length,
+            totalUsd: Math.round(total * 10000) / 10000,
+            promedioUsd: conCosto.length ? Math.round(total / conCosto.length * 10000) / 10000 : 0,
+            medianaUsd: Math.round(mediana * 10000) / 10000,
+            salidaUsdAprox: Math.round(salidaUsd * 10000) / 10000,
+            llamadasPromedio: conCosto.length ? Math.round(conCosto.reduce((a, c) => a + c.llamadas, 0) / conCosto.length * 10) / 10 : 0,
+            detalle: consultas.map((c) => ({ ...c, costoUsd: Math.round(c.costoUsd * 10000) / 10000 })).sort((a, b) => b.costoUsd - a.costoUsd).slice(0, 60),
+        });
+    } catch (e: any) {
+        res.status(500).json({ error: e?.message || 'Error' });
+    }
+});
+
 /** Sueldos cargados, para auditar antes de tocar nada.
  *  GET /api/admin/salaries-dump?key=...&month=septiembre */
 app.get('/api/admin/salaries-dump', async (req: any, res: any) => {
