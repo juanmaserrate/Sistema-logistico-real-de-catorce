@@ -28401,6 +28401,85 @@ Si solo querés sacar una parada, cancelá, abrí el viaje con Editar y tocá la
             }
         }
 
+        /** Carga un script una sola vez (para lo que solo hace falta al bajar el Excel). */
+        const _otifScripts = {};
+        function _otifCargarScript(src) {
+            if (!_otifScripts[src]) {
+                _otifScripts[src] = new Promise((ok, mal) => {
+                    const s = document.createElement('script');
+                    s.src = src;
+                    s.onload = () => ok();
+                    s.onerror = () => { delete _otifScripts[src]; mal(new Error('No cargó ' + src)); };
+                    document.head.appendChild(s);
+                });
+            }
+            return _otifScripts[src];
+        }
+
+        /** El logo blanco para la banda del Excel. Si no llega, el Excel sale igual. */
+        async function _otifLogo() {
+            try {
+                const r = await fetch('img/r14-marca-blanco.png');
+                if (!r.ok) return null;
+                const blob = await r.blob();
+                return await new Promise((ok) => {
+                    const fr = new FileReader();
+                    fr.onload = () => ok(String(fr.result || ''));
+                    fr.onerror = () => ok(null);
+                    fr.readAsDataURL(blob);
+                });
+            } catch (_) { return null; }
+        }
+
+        /** El Excel con diseño: lo arma js/r14-otif-excel.js con ExcelJS. */
+        async function _otifExcelConDiseno(d, p, nombreArchivo) {
+            await _otifCargarScript('vendor/exceljs-4.4.0.min.js');
+            await _otifCargarScript('js/r14-otif-excel.js?v=20261214');
+            if (typeof ExcelJS === 'undefined' || !window.R14OtifExcel) throw new Error('No cargó el armador del Excel');
+            const logo = await _otifLogo();
+            const wb = window.R14OtifExcel.armarLibro(ExcelJS, d, p, { logoBase64: logo });
+            const buf = await wb.xlsx.writeBuffer();
+            const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = nombreArchivo;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+        }
+
+        /** El Excel sin formato, por si el de diseño no se puede armar. */
+        function _otifExcelSimple(d, p, nombreArchivo) {
+            if (typeof XLSX === 'undefined') throw new Error('No cargó el lector de Excel. Recargá la página.');
+            const f = d.formula || {};
+            const resumen = [
+                ['OTIF ' + p.nombre],
+                [],
+                ['OTIF (%) = (pedidos a tiempo y completos / pedidos evaluados) x 100'],
+                ['Pedidos a tiempo y completos', f.aTiempoYCompletos],
+                ['Pedidos evaluados', f.evaluados],
+                ['OTIF %', f.otif],
+                ['A tiempo %', d.aTiempo],
+                ['Completos %', d.completas],
+                ['Retiros y reposiciones (no cuentan)', d.fuera],
+                [],
+                ['Unidad', 'Límite', 'Pedidos', 'A tiempo', 'Completos', 'A tiempo y completos', 'OTIF %'],
+                ...(d.porUnidad || []).map((u) => [u.unidad, u.limite || 'sin límite', u.pedidos, u.aTiempo, u.completas, u.otif, u.porcentaje])
+            ];
+            const si = (v) => v == null ? '' : (v ? 'Sí' : 'No');
+            const detalle = (d.detalle || []).map((e) => ({
+                Fecha: e.fecha, Viaje: e.viaje, Reparto: e.reparto, Chofer: e.chofer, Contrato: e.contrato,
+                Unidad: e.unidad, Escuela: e.escuela, Estado: e.estado, 'Hora llegada': e.hora || '',
+                'Límite': e.limite || '', 'A tiempo': si(e.aTiempo), Incidencias: e.incidencias || '',
+                Completo: si(e.completa), OTIF: e.otif === 'Si' ? 'Sí' : e.otif, Motivo: e.motivo || ''
+            }));
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(resumen), 'Resumen');
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detalle), 'Detalle');
+            XLSX.writeFile(wb, nombreArchivo);
+        }
+
         /** El detalle pedido por pedido, en Excel, para revisar de donde sale el numero. */
         async function otifBajarDetalle() {
             const p = _otifPeriodo();
@@ -28408,36 +28487,16 @@ Si solo querés sacar una parada, cancelá, abrí el viaje con Editar y tocá la
             const textoBtn = btn ? btn.innerHTML : '';
             if (btn) { btn.disabled = true; btn.textContent = 'Armando…'; }
             try {
-                if (typeof XLSX === 'undefined') throw new Error('No cargó el lector de Excel. Recargá la página.');
                 const res = await fetch(`${API_URL}/kpi/otif?year=${p.anio}${p.mes ? '&month=' + p.mes : ''}&detalle=1`, { headers: getActorHeaders() });
                 const d = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(d.error || 'HTTP ' + res.status);
-                const f = d.formula || {};
-                const resumen = [
-                    ['OTIF ' + p.nombre],
-                    [],
-                    ['OTIF (%) = (pedidos a tiempo y completos / pedidos evaluados) x 100'],
-                    ['Pedidos a tiempo y completos', f.aTiempoYCompletos],
-                    ['Pedidos evaluados', f.evaluados],
-                    ['OTIF %', f.otif],
-                    ['A tiempo %', d.aTiempo],
-                    ['Completos %', d.completas],
-                    ['Retiros y reposiciones (no cuentan)', d.fuera],
-                    [],
-                    ['Unidad', 'Límite', 'Pedidos', 'A tiempo', 'Completos', 'A tiempo y completos', 'OTIF %'],
-                    ...(d.porUnidad || []).map((u) => [u.unidad, u.limite || 'sin límite', u.pedidos, u.aTiempo, u.completas, u.otif, u.porcentaje])
-                ];
-                const si = (v) => v == null ? '' : (v ? 'Sí' : 'No');
-                const detalle = (d.detalle || []).map((e) => ({
-                    Fecha: e.fecha, Viaje: e.viaje, Reparto: e.reparto, Chofer: e.chofer, Contrato: e.contrato,
-                    Unidad: e.unidad, Escuela: e.escuela, Estado: e.estado, 'Hora llegada': e.hora || '',
-                    'Límite': e.limite || '', 'A tiempo': si(e.aTiempo), Incidencias: e.incidencias || '',
-                    Completo: si(e.completa), OTIF: e.otif === 'Si' ? 'Sí' : e.otif, Motivo: e.motivo || ''
-                }));
-                const wb = XLSX.utils.book_new();
-                XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(resumen), 'Resumen');
-                XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detalle), 'Detalle');
-                XLSX.writeFile(wb, `OTIF_${p.mes || 'anio'}_${p.anio}.xlsx`);
+                const nombreArchivo = `OTIF_${p.mes || 'anio'}_${p.anio}.xlsx`;
+                try {
+                    await _otifExcelConDiseno(d, p, nombreArchivo);
+                } catch (errDiseno) {
+                    console.warn('[otif] No se pudo armar el Excel con diseño, sale el simple:', errDiseno);
+                    _otifExcelSimple(d, p, nombreArchivo);
+                }
             } catch (e) {
                 alert('No se pudo bajar el detalle: ' + e.message);
             } finally {
