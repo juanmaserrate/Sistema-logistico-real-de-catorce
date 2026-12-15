@@ -1360,7 +1360,9 @@
             // Primero lo que le falta (mas el celular). Si eso queda muy lejos para
             // verlo en 3D, la camara se acerca al celular y sus proximas paradas.
             let pts = puntosDelReparto(true);
-            if (pts.length < 2) pts = puntosDelReparto(false);
+            // Sin nada pendiente en el mapa (termino): se ve el recorrido del dia entero, sin zoom minimo
+            const todoHecho = pts.length < 2;
+            if (todoHecho) pts = puntosDelReparto(false);
             if (!pts.length) return;
             if (soloSiHaceFalta && todosALaVista(pts)) return;
             const op = {
@@ -1372,7 +1374,7 @@
             const min = CAM.reparto.zoomMinimo;
             const zoomPara = (bb) => { const c = V.mapa.cameraForBounds(bb, { padding: op.padding, maxZoom: op.maxZoom, pitch: op.pitch, bearing: op.bearing }); return c ? c.zoom : -1; };
             try {
-                if (zoomPara(b) < min) {
+                if (!todoHecho && zoomPara(b) < min) {
                     // El celular y las proximas paradas que entren (3, 2 o 1) sin bajar del zoom minimo
                     const cerca = puntosProximos(CAM.reparto.proximas);
                     let entra = null;
