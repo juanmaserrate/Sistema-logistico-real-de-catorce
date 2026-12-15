@@ -34,16 +34,23 @@
          Plan gratuito: 50k cargas de mapa/mes. -->
     <script src="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.js"></script>
     <link href="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.css" rel="stylesheet">
-    <link rel="stylesheet" href="/css/planificacion.css?v=20261213c">
+    <link rel="stylesheet" href="/css/planificacion.css?v=20261214">
     <!-- Capa de movimiento: solo COMO aparecen las cosas, nada de colores ni
          tamanos. Sacando estas dos lineas (y el script de abajo) el sistema
          queda exactamente como estaba. -->
     <link rel="stylesheet" href="/css/r14-motion.css?v=20261107">
+    <!-- Torre de Control 3D (nueva) -->
+    <link rel="stylesheet" href="/css/r14-torre.css?v=20261214g">
+    <link rel="stylesheet" href="/css/r14-torre-mapa.css?v=20261214g">
     <script src="/js/r14-utils.js"></script>
     <script src="/js/r14-notifications.js?v=20261105"></script>
     <script src="/js/r14-motion.js?v=20261105"></script>
     <!-- Asistente IA de viajes: pinta la consola dentro de #asistente-root -->
     <script src="/js/r14-asistente.js?v=20261213g" defer></script>
+    <!-- Torre de Control 3D: nucleo, panel y mapa (la demo NO se carga aca) -->
+    <script src="/js/r14-torre.js?v=20261214g" defer></script>
+    <script src="/js/r14-torre-panel.js?v=20261214g" defer></script>
+    <script src="/js/r14-torre-mapa.js?v=20261214g" defer></script>
 </head>
 <body class="flex h-screen overflow-hidden flex-col">
 
@@ -2885,7 +2892,15 @@
             </div>
 
             <!-- VIEW: CONTROL TOWER / LIVE MONITORING -->
-            <div id="view-control" class="hidden view-animate space-y-8">
+            <div id="view-control" class="hidden view-animate">
+                <!-- Torre de Control 3D (nueva): la arma /js/r14-torre.js -->
+                <div id="torre-root" class="min-w-0"></div>
+                <!-- Torre anterior: dormida detras del interruptor R14_TORRE_NUEVA (no se borra) -->
+                <div id="control-viejo" class="hidden space-y-8">
+                <div class="card-dark p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <p class="text-xs font-bold text-[#2B3674]">Estás viendo la Torre de Control anterior.</p>
+                    <button type="button" onclick="r14TorreElegir(true)" class="px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-black uppercase tracking-widest hover:bg-indigo-700 transition-all">Probar la Torre nueva</button>
+                </div>
                 <!-- MAPA DE FLOTA EN VIVO (HERO) -->
                 <div class="card-dark overflow-hidden">
                     <div class="p-6 border-b border-[#F4F7FE] bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -2984,6 +2999,7 @@
                         </div>
                     </div>
                 </div>
+                </div><!-- /control-viejo -->
             </div>
 
             <!-- ═══ PRESUPUESTAR ═══ -->
@@ -4051,6 +4067,7 @@
          *  antes), animar el marker hacia el GPS crudo para que se vea movimiento
          *  continuo aunque el cache reuse el snap anterior. */
         async function onLiveLocationUpdate(record) {
+            if (R14_TORRE_NUEVA) return;
             if (!record || !controlMap) return;
             // La Torre nombra cada camion por su celular: "gps-<celular>". Antes
             // se buscaba record.tripId, que el servidor nunca manda: el aviso en
@@ -4555,6 +4572,16 @@
         let vrpSchoolInfoWindow = null;
         const VRP_MARKER_ICON_CACHE = new Map();
         let controlMap = null;
+        // Torre de Control 3D (nueva). Interruptor por navegador: localStorage['r14.torre.nueva'] = '0' vuelve a la anterior.
+        const R14_TORRE_NUEVA_POR_DEFECTO = true;
+        const R14_TORRE_NUEVA = (function () {
+            try { const v = localStorage.getItem('r14.torre.nueva'); if (v === '0') return false; if (v === '1') return true; } catch (_) {}
+            return R14_TORRE_NUEVA_POR_DEFECTO;
+        })();
+        function r14TorreElegir(nueva) {       // 'Volver a la Torre anterior' y 'Probar la Torre nueva'
+            try { localStorage.setItem('r14.torre.nueva', nueva ? '1' : '0'); } catch (_) {}
+            location.reload();
+        }
         let controlMarkersByTrip = new Map();
         let controlGoogleTrafficLayer = null;
         let googleMapsLoaderPromise = null;
@@ -5372,6 +5399,7 @@
             // Bug fix: antes los timers de polling (Torre Control, alertas, etc.) seguían
             // corriendo después del logout — fetches al backend cada 10-30s sin sesión.
             // Ahora los frenamos todos antes de mostrar el login gate.
+            try { if (window.R14Torre) window.R14Torre.destruir(); } catch (_) {}
             try { if (typeof stopAllActiveRoutesPolling === 'function') stopAllActiveRoutesPolling(); } catch (_) {}
             try { if (typeof _r14ClearAllTimers === 'function') _r14ClearAllTimers(); } catch (_) {}
             localStorage.removeItem('r14.loggedUser');
@@ -5712,6 +5740,51 @@
             if(id === 'fleet-costs') { cargarGastosDeFlota(); checkExpiryAlerts(); }
             if(id === 'control') {
                 checkExpiryAlerts();
+                // Torre de Control 3D (nueva). La anterior queda dormida (guardias R14_TORRE_NUEVA).
+                if (R14_TORRE_NUEVA) {
+                    document.getElementById('main-view')?.classList.add('torre-main');
+                    document.getElementById('control-viejo')?.classList.add('hidden');
+                    // Si los archivos de la Torre nueva no cargaron: cartel con camino de vuelta (no queda la vista vacía)
+                    const torreSinCargar = () => {
+                        const r = document.getElementById('torre-root');
+                        if (!r || r.querySelector('[data-torre-falla]')) return;
+                        const caja = document.createElement('div');
+                        caja.setAttribute('data-torre-falla', '1');
+                        caja.className = 'card-dark p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3';
+                        const txt = document.createElement('p');
+                        txt.className = 'text-sm font-bold text-[#2B3674]';
+                        txt.textContent = 'No se pudo cargar la Torre de Control nueva. Recargá la página o volvé a la anterior.';
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-black uppercase tracking-widest hover:bg-indigo-700 transition-all';
+                        btn.textContent = 'Volver a la Torre anterior';
+                        btn.addEventListener('click', () => r14TorreElegir(false));
+                        caja.append(txt, btn);
+                        r.appendChild(caja);
+                    };
+                    const abrirTorre = () => {
+                        const v = document.getElementById('view-control');
+                        if (!v || v.classList.contains('hidden')) return;
+                        if (!window.R14Torre) { torreSinCargar(); return; }
+                        window.R14Torre.abrir({ raiz: document.getElementById('torre-root'),
+                                                alVolverAnterior: () => r14TorreElegir(false) });
+                    };
+                    if (window.R14Torre || document.readyState === 'complete') abrirTorre();
+                    else {
+                        // Normal: abre al DOMContentLoaded. Si para el 'load' sigue sin cargar, sale el cartel.
+                        let torreIntentada = false;
+                        const intentar = (ultimo) => {
+                            if (torreIntentada || (!window.R14Torre && !ultimo)) return;
+                            torreIntentada = true;
+                            abrirTorre();
+                        };
+                        document.addEventListener('DOMContentLoaded', () => intentar(false), { once: true });
+                        window.addEventListener('load', () => intentar(true), { once: true });
+                    }
+                } else {
+                    document.getElementById('control-viejo')?.classList.remove('hidden');
+                    document.getElementById('torre-root')?.classList.add('hidden');
+                }
                 setTimeout(() => {
                     // MAPBOX: en lugar de google.maps.event.trigger resize, controlMap.resize()
                     if (controlMap && typeof controlMap.resize === 'function') controlMap.resize();
@@ -5721,6 +5794,9 @@
             } else {
                 // Al salir de Torre de Control, parar el polling
                 if (typeof stopAllActiveRoutesPolling === 'function') stopAllActiveRoutesPolling();
+                // Torre nueva: soltar el alto fijo y frenar relojes/socket (no destruye el mapa)
+                document.getElementById('main-view')?.classList.remove('torre-main');
+                if (window.R14Torre) window.R14Torre.cerrar();
             }
             // Estado de Choferes: refresco cada 15s solo mientras la vista esté abierta
             if (id === 'crates') loadCratesModule();
@@ -8837,6 +8913,7 @@
         }
 
         async function initControlMap() {
+            if (R14_TORRE_NUEVA) return;
             const el = document.getElementById('control-live-map');
             if (!el) return;
 
@@ -9961,6 +10038,7 @@
         }
 
         async function loadControlLiveData(opts) {
+            if (R14_TORRE_NUEVA) return;
             // light=true: solo refresca POSICIONES de los camiones (rapido, cada 8s).
             // light=false (completo): ademas snapea a calles + redibuja rutas
             // planificadas + trazas GPS (pesado, cada 45s). Antes TODO corria en
@@ -10141,6 +10219,7 @@
         }
 
         async function startControlAutoRefresh() {
+            if (R14_TORRE_NUEVA) return;
             stopControlAutoRefresh();
             await ensureGoogleMapsKeyFromServer();
             await initControlMap();
@@ -10237,6 +10316,7 @@
             } catch (_) { return '—'; }
         }
         async function loadAllActiveRoutesPanel() {
+            if (R14_TORRE_NUEVA) return;
             const box = document.getElementById('control-all-active-routes');
             if (!box) return;
             try {
@@ -10317,6 +10397,7 @@
         // Auto-refrescar el panel cada 30s mientras Torre de Control esté visible
         let _allActiveRoutesPollId = null;
         function startAllActiveRoutesPolling() {
+            if (R14_TORRE_NUEVA) return;
             if (_allActiveRoutesPollId) return;
             loadAllActiveRoutesPanel();
             _allActiveRoutesPollId = setInterval(() => {
@@ -10406,6 +10487,7 @@
         }
 
         async function loadControlTrailAllActive() {
+            if (R14_TORRE_NUEVA) return;
             await initControlMap();
             const sel = document.getElementById('control-trail-route');
             const routeIds = [];
@@ -10482,6 +10564,7 @@
         }
 
         async function loadControlTrailAndSummary() {
+            if (R14_TORRE_NUEVA) return;
             const sel = document.getElementById('control-trail-route');
             const out = document.getElementById('control-live-summary');
             const routeId = sel && sel.value ? Number(sel.value) : NaN;

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#2d1178">
+    <script>
+      // Tema antes de pintar nada (igual que planificacion.html) + ?tema=oscuro
+      try {
+        var temaUrl = new URLSearchParams(location.search).get('tema');
+        if (temaUrl === 'oscuro' || (temaUrl !== 'claro' && localStorage.getItem('r14.theme') === 'dark')) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          document.querySelector('meta[name="theme-color"]').content = '#1a1040';
+        }
+      } catch (_) {}
+    </script>
+    <title>Torre de Control — Real de Catorce</title>
+    <link rel="icon" type="image/png" href="/img/r14-favicon.png">
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script src="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.js"></script>
+    <link href="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.css" rel="stylesheet">
+    <link rel="stylesheet" href="/css/r14-torre.css?v=20261214g">
+    <link rel="stylesheet" href="/css/r14-torre-mapa.css?v=20261214g">
+    <script src="/js/r14-torre.js?v=20261214g" defer></script>
+    <script src="/js/r14-torre-panel.js?v=20261214g" defer></script>
+    <script src="/js/r14-torre-mapa.js?v=20261214g" defer></script>
+    <script src="/js/r14-torre-demo.js?v=20261214g" defer></script>
+    <style>
+      /* Solo la página: el resto lo pintan r14-torre.css y r14-torre-mapa.css. Prefijo propio "tp-". */
+      html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+      body {
+        font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        background: #f1f5f9; color: #0f172a;
+        -webkit-font-smoothing: antialiased;
+      }
+      html[data-theme="dark"] body { background: #0b1120; color: #e2e8f0; }
+      #torre-root { position: relative; width: 100vw; height: 100vh; height: 100dvh; overflow: hidden; }
+
+      .tp-cartel {
+        position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        padding: 24px; box-sizing: border-box;
+      }
+      .tp-caja {
+        max-width: 440px; width: 100%; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px;
+        padding: 28px 28px 24px; box-shadow: 0 10px 30px rgba(15, 23, 42, .08); text-align: center;
+      }
+      html[data-theme="dark"] .tp-caja { background: #111a2e; border-color: #24324d; box-shadow: none; }
+      .tp-titulo { font-family: Manrope, Inter, sans-serif; font-weight: 800; font-size: 20px; margin: 0 0 8px; }
+      .tp-texto { font-size: 14px; line-height: 1.5; margin: 0 0 20px; color: #475569; }
+      html[data-theme="dark"] .tp-texto { color: #a5b4cb; }
+      .tp-detalle { font-size: 12px; margin: 14px 0 0; color: #64748b; }
+      .tp-botones { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+      .tp-boton {
+        display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 18px;
+        border-radius: 10px; font: 600 14px Inter, sans-serif; text-decoration: none; cursor: pointer;
+        border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a;
+      }
+      .tp-boton:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+      .tp-boton.tp-pri { background: #2d1178; border-color: #2d1178; color: #ffffff; }
+      html[data-theme="dark"] .tp-boton { background: #1a2540; border-color: #33456b; color: #e2e8f0; }
+      html[data-theme="dark"] .tp-boton.tp-pri { background: #6d4fd8; border-color: #6d4fd8; color: #ffffff; }
+      .tp-franja {
+        position: absolute; top: 0; left: 0; right: 0; padding: 8px 12px; text-align: center;
+        background: #fef3c7; color: #78350f; font: 700 13px Inter, sans-serif; border-bottom: 1px solid #fcd34d;
+      }
+      html[data-theme="dark"] .tp-franja { background: #422006; color: #fde68a; border-color: #92400e; }
+    </style>
+</head>
+<body>
+    <div id="torre-root"></div>
+
+    <script>
+    /* Arranque de la página suelta (PLAN.md 9.E). Lee los parámetros y abre la Torre.
+       ?demo=1 usa la fuente simulada (no pide sesión, no abre socket). Sin demo usa la sesión
+       que ya existe en este navegador; no hay formulario de ingreso. */
+    (function () {
+      'use strict';
+
+      var q = new URLSearchParams(location.search);
+      var raiz = document.getElementById('torre-root');
+      var demo = q.get('demo') === '1';
+
+      function el(tag, clase, texto) {
+        var n = document.createElement(tag);
+        if (clase) n.className = clase;
+        if (texto != null) n.textContent = texto;
+        return n;
+      }
+
+      function boton(texto, href, principal) {
+        var a = el('a', 'tp-boton' + (principal ? ' tp-pri' : ''), texto);
+        a.href = href;
+        return a;
+      }
+
+      /** Cartel a pantalla completa. botones: [{ texto, href, principal }] */
+      function cartel(titulo, texto, botones, detalle) {
+        raiz.textContent = '';
+        var fondo = el('div', 'tp-cartel');
+        fondo.setAttribute('role', 'alert');
+        var caja = el('div', 'tp-caja');
+        caja.appendChild(el('h1', 'tp-titulo', titulo));
+        caja.appendChild(el('p', 'tp-texto', texto));
+        if (botones && botones.length) {
+          var fila = el('div', 'tp-botones');
+          botones.forEach(function (b) { fila.appendChild(boton(b.texto, b.href, b.principal)); });
+          caja.appendChild(fila);
+        }
+        if (detalle) caja.appendChild(el('p', 'tp-detalle', detalle));
+        fondo.appendChild(caja);
+        if (demo) raiz.appendChild(el('div', 'tp-franja', 'DEMOSTRACIÓN — datos simulados'));
+        raiz.appendChild(fondo);
+      }
+
+      function sinCargar(faltan) {
+        cartel('No se pudo cargar la pantalla', 'No se pudo cargar la pantalla. Recargá la página.',
+          [{ texto: 'Recargar', href: location.href, principal: true }],
+          faltan.length ? 'Falta: ' + faltan.join(', ') + '.' : null);
+      }
+
+      function hayToken() {
+        try { return !!localStorage.getItem('r14.authToken'); } catch (_) { return false; }
+      }
+
+      function numero(nombre, permitidos) {
+        var v = q.get(nombre);
+        if (v == null || v === '') return undefined;
+        var n = Number(v);
+        if (!isFinite(n)) return undefined;
+        if (permitidos && permitidos.indexOf(n) < 0) return undefined;
+        return n;
+      }
+
+      function arrancar() {
+        var T = window.R14Torre;
+        var faltan = [];
+        if (!T || typeof T.abrir !== 'function') faltan.push('el núcleo (r14-torre.js)');
+        if (demo && !(window.R14TorreDemo && typeof window.R14TorreDemo.crearFuente === 'function')) faltan.push('la demostración (r14-torre-demo.js)');
+        if (faltan.length) {
+          if (!window.R14TorrePanel) faltan.push('el panel (r14-torre-panel.js)');
+          if (!window.R14TorreMapa) faltan.push('el mapa (r14-torre-mapa.js)');
+          sinCargar(faltan);
+          return;
+        }
+
+        // Sin demo: hace falta la sesión de este navegador. No hay formulario de ingreso.
+        if (!demo && !hayToken()) {
+          cartel('Hace falta iniciar sesión',
+            'Entrá al sistema en este navegador y volvé a abrir esta página.',
+            [{ texto: 'Ir al sistema', href: '/planificacion.html#control', principal: true },
+             { texto: 'Ver una demostración', href: '/torre.html?demo=1' }]);
+          return;
+        }
+
+        if (q.get('sinmapa') === '1') window.R14_TORRE_SIN_MAPA = true;
+
+        var opciones = { raiz: raiz, demo: demo, pared: q.get('pared') === '1' };
+        var solo = q.get('solo');
+        if (solo === 'mapa' || solo === 'panel') opciones.solo = solo;
+
+        if (demo) {
+          var t = numero('t');
+          opciones.fuente = window.R14TorreDemo.crearFuente({
+            flota: numero('flota', [25]),
+            velocidad: numero('velocidad', [1, 5, 20]),
+            pausa: q.get('pausa') === '1',
+            t: t == null ? undefined : Math.max(0, Math.min(179, t))
+          });
+        }
+
+        try {
+          T.abrir(opciones);
+        } catch (err) {
+          if (window.console) console.error('[torre.html] no se pudo abrir la Torre', err);
+          sinCargar([]);
+        }
+      }
+
+      // Los cuatro guiones van con defer: corren antes de DOMContentLoaded.
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', arrancar);
+      else arrancar();
+    })();
+    </script>
+</body>
+</html>

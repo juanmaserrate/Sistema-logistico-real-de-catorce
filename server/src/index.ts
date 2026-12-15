@@ -38,6 +38,7 @@ import { ralearGpsViejo, ralearVentana, GPS_SEGUNDOS_RALEO } from './gpsRaleo';
 import { rutasDeLosPuntos, reasignarGpsDeRutas } from './gpsDeViaje';
 import { corregirSalidaDelViaje } from './salidaReal';
 import { registrarRutasAsistente } from './asistente/rutas';
+import { registrarRutasTorre, avisoDePosicion } from './torreEnVivo';
 import { createServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
@@ -311,6 +312,24 @@ app.use((req, res, next) => {
 
 // Asistente IA de viajes (/api/v1/asistente/*): todo pide sesion; ver src/asistente/rutas.ts
 registrarRutasAsistente(app, { prisma, requireAuth });
+// Torre de Control 3D: aislada, si falla al registrarse el resto del servidor arranca igual
+try {
+    registrarRutasTorre(app, {
+        prisma, requireAuth, io,
+        leerConfigGps: () => leerConfigGps(),
+        cortesDeGps: (ids: number[]) => cortesDeGps(ids),
+        verificarToken: async (token: string) => {
+            try {
+                const p: any = jwt.verify(String(token || ''), JWT_SECRET);
+                const uid = p && p.userId ? String(p.userId) : '';
+                if (!uid || !(await _tokenUserActive(uid))) return null;
+                return { userId: uid, role: String(p.role || '') };
+            } catch { return null; }
+        },
+    });
+} catch (e: any) {
+    console.warn('[torre3d] no se pudo registrar:', e?.message || e);
+}
 
 // ── Audit Log Helper ─────────────────────────────────────────────────────────
 async function logAction(
@@ -2686,6 +2705,12 @@ function avisarPosicionEnVivo(record: any) {
     const aviso = { ...record, tripKey: dev ? `gps-${dev}` : null };
     io.to('torre').emit('location:update', aviso);
     if (record?.driverId) io.to(`driver:${record.driverId}`).emit('location:own', aviso);
+    // Torre nueva: va al final y aislada, asi un error aca no frena los avisos de arriba
+    try {
+        io.to('torre3d').emit('torre:posicion', avisoDePosicion(record, new Date()));
+    } catch (e: any) {
+        console.warn('[torre3d] aviso de posicion fallo:', e?.message || e);
+    }
 }
 
 /** Como manda los puntos la app. Se puede cambiar sin publicar la app:

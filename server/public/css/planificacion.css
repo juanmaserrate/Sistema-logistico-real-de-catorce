@@ -200,6 +200,11 @@ h1, h2, h3, h4, h5, h6,
         padding-right: 12px !important;
     }
 }
+/* Torre de Control 3D (nueva): ocupa todo el alto del area principal, sin scroll de pagina.
+   La clase .torre-main se agrega via JS al entrar a #view-control con la Torre nueva. */
+#main-view.torre-main { padding: 12px !important; overflow: hidden; }
+#main-view.torre-main > #view-control { height: 100%; }
+#main-view.torre-main #torre-root { height: 100%; }
 /* Tabla de Log Semanal: prevenir wrap del texto en las celdas para que respete su tamaño */
 #view-weekly thead th,
 #view-weekly tbody td {
