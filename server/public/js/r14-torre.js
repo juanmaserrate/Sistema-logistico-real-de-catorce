@@ -180,13 +180,10 @@
         const s = u.senal || {}, sit = u.situacion || {};
         const cuanto = (edadSenalSeg == null) ? '' : ' ' + hace(edadSenalSeg);
         if (u.estado === 'terminado')   return { codigo: 'termino',     tono: 'neutro', texto: sit.texto || 'Terminó' };
-        if (s.nivel === 'sin_senal') {
-            if (!u.posicion)            return { codigo: 'nunca',       tono: 'mal',    texto: 'Hoy no mandó ubicación' };
-            if (s.causa === 'sin_gps')  return { codigo: 'gps_apagado', tono: 'mal',    texto: 'GPS apagado' + cuanto };
-            return                             { codigo: 'sin_senal',   tono: 'mal',    texto: 'Sin señal' + cuanto };
-        }
+        // Una sola frase para todo lo que es "sin señal" (cortado, GPS apagado o sin ubicación hoy)
+        if (s.nivel === 'sin_senal')    return { codigo: 'sin_senal',   tono: 'mal',    texto: 'Sin señal' + cuanto };
         if (u.estado === 'sin_iniciar') return { codigo: 'sin_salir',   tono: 'neutro', texto: 'Todavía no salió' };
-        if (!u.posicion)                return { codigo: 'nunca',       tono: 'mal',    texto: 'Hoy no mandó ubicación' };
+        if (!u.posicion)                return { codigo: 'sin_senal',   tono: 'mal',    texto: 'Sin señal' + cuanto };
         if (sit.codigo === 'en_parada')            return { codigo: 'en_parada',     tono: 'ok',     texto: sit.texto };
         if (sit.codigo === 'en_parada_sin_marcar') return { codigo: 'parece_parada', tono: 'aviso',  texto: sit.texto };
         if (sit.codigo === 'en_deposito')          return { codigo: 'en_deposito',   tono: 'neutro', texto: sit.texto };
@@ -219,15 +216,8 @@
         const c = (v && v.conteo) || {};
         const plural = (n, uno, varios) => n + ' ' + (n === 1 ? uno : varios);
         if (s.nivel === 'sin_senal' && u.estado === 'en_viaje') {
-            let texto, icono = 'map-pin-off';
-            if (!u.posicion || s.causa === 'nunca') texto = 'Hoy no mandó ubicación';
-            else if (s.causa === 'sin_gps') texto = 'GPS apagado';
-            else {
-                icono = 'signal-zero';
-                const e = edadSenalSeg != null ? edadSenalSeg : s.sinDatosSeg;
-                texto = e != null ? 'Sin señal ' + hace(e) : 'Sin señal';
-            }
-            out.push({ n: 1, tono: 'mal', icono, texto });
+            const e = edadSenalSeg != null ? edadSenalSeg : s.sinDatosSeg;
+            out.push({ n: 1, tono: 'mal', icono: 'signal-zero', texto: e != null ? 'Sin señal ' + hace(e) : 'Sin señal' });
         }
         if (sit.codigo === 'en_parada_sin_marcar') out.push({ n: 2, tono: 'aviso', icono: 'circle-help', texto: 'Parece estar en una parada y no marcó' });
         if (sit.codigo === 'detenido' && num(minDetenido, 0) >= 10) out.push({ n: 3, tono: 'aviso', icono: 'pause', texto: 'Detenido hace ' + minutosTexto(num(minDetenido, 0) * 60) });
@@ -603,9 +593,7 @@
             // señal
             const na = a.senal && a.senal.nivel, nb = u.senal && u.senal.nivel;
             if (nb === 'sin_senal' && na !== 'sin_senal') {
-                out.push(u.senal.causa === 'sin_gps'
-                    ? novedad('sin_senal', u, t, 'mal', 'map-pin-off', n + ': GPS apagado', null, true)
-                    : novedad('sin_senal', u, t, 'mal', 'signal-zero', n + ' se quedó sin señal', null, true));
+                out.push(novedad('sin_senal', u, t, 'mal', 'signal-zero', n + ' se quedó sin señal', null, true));
             } else if (na === 'sin_senal' && nb && nb !== 'sin_senal' && nb !== 'no_aplica') {
                 out.push(novedad('volvio', u, t, 'ok', 'signal', n + ' volvió a mandar ubicación', null, true));
             } else if (nb === 'debil' && na !== 'debil') {
@@ -1015,7 +1003,12 @@
             u._ev = { codigo: 'sin_viaje', tono: 'neutro', texto: 'Sin viaje · ' + (sit.texto || 'sin ubicación') };
             u._avisos = [];
         } else {
-            const eS = (u._tSenal != null) ? Math.max(0, (t - u._tSenal) / 1000) : null;
+            let eS = (u._tSenal != null) ? Math.max(0, (t - u._tSenal) / 1000) : null;
+            // Sin ningun punto hoy: "Sin señal hace X" cuenta desde que salio el viaje
+            if (eS == null && !u._pos && u.estado === 'en_viaje') {
+                const vi = viajeActualDe(u), ti = vi ? ms(vi.inicio) : NaN;
+                if (isFinite(ti) && isFinite(t)) eS = Math.max(0, (t - ti) / 1000);
+            }
             const md = minDetenidoEn(u, t);
             u._ev = estadoVisible(u, eS, md);
             u._avisos = avisosDe(u, md, eS);

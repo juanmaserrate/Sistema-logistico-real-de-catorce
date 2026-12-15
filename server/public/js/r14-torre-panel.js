@@ -33,7 +33,7 @@
     const MOTIVO_SIN_CELULAR = { manual: 'Viaje manual: no se sigue por celular', sin_paradas: 'Sin paradas cargadas', sin_usuario: 'Sin usuario de la app asignado' };
     const AHORA_CORTO = {
         andando: 'en camino', quieto: 'en camino', detenido: 'detenido', parece_parada: 'parece estar en la que sigue, sin marcar',
-        gps_apagado: 'GPS apagado', sin_senal: 'sin señal', nunca: 'hoy no mandó ubicación', en_deposito: 'en el depósito',
+        gps_apagado: 'sin señal', sin_senal: 'sin señal', nunca: 'sin señal', en_deposito: 'en el depósito',
     };
     const ATAJOS = [
         ['↑ ↓', 'Reparto anterior / siguiente'], ['← →', 'Parada anterior / siguiente'], ['Enter', 'Centrar en el celular'],
@@ -881,11 +881,11 @@
             // acciones
             const conPos = !!u._pos;
             bCentrar.disabled = !conPos;
-            attr(bCentrar, 'title', conPos ? 'Centrar en el celular (Enter)' : 'Hoy no mandó ubicación');
+            attr(bCentrar, 'title', conPos ? 'Centrar en el celular (Enter)' : 'Sin señal: todavía no hay ubicación');
             bSeguir.disabled = !conPos;
             txtBoton(bSeguir, e.siguiendo ? 'Dejar de seguir' : 'Seguir');
             attr(bSeguir, 'aria-pressed', e.siguiendo ? 'true' : 'false');
-            attr(bSeguir, 'title', conPos ? 'Seguir con la cámara (S)' : 'Hoy no mandó ubicación');
+            attr(bSeguir, 'title', conPos ? 'Seguir con la cámara (S)' : 'Sin señal: todavía no hay ubicación');
             const puedeAbrir = typeof G.openEditTripModal === 'function' && !e.pared && e.tamano !== 'c' && !!(v && v.tripId);
             ver(bAbrir, puedeAbrir);
             // avisos
@@ -1133,7 +1133,7 @@
             txtBoton(tSeguir, e.siguiendo ? 'Dejar de seguir' : 'Seguir');
             attr(tSeguir, 'aria-pressed', e.siguiendo ? 'true' : 'false');
             tSeguir.disabled = !u._pos;
-            attr(tSeguir, 'title', u._pos ? 'Seguir con la cámara (S)' : 'Hoy no mandó ubicación');
+            attr(tSeguir, 'title', u._pos ? 'Seguir con la cámara (S)' : 'Sin señal: todavía no hay ubicación');
             ver(tDet, e.tamano === 'c');
         }
 
@@ -1155,7 +1155,7 @@
                 const unis = arr(e.unidades).filter(u => !u._oculta);
                 if (unis.length && !unis.some(u => u.posicion) && !arr(e.sinViaje).some(u => u.posicion)) lista.push({ k: 'nadie', tono: 'neutro', t: 'Todavía ningún celular mandó ubicación hoy.' });
                 const u = elegida();
-                if (u && !u.posicion && !u._sinViaje) lista.push({ k: 'sinpos', tono: 'neutro', t: u._corto + ' hoy no mandó ubicación. Estas son sus paradas.' });
+                if (u && !u.posicion && !u._sinViaje) lista.push({ k: 'sinpos', tono: 'neutro', t: u._corto + ' está sin señal. Estas son sus paradas.' });
             }
             const firma = lista.map(c => c.k).join(',');
             if (carteles._firma !== firma) {

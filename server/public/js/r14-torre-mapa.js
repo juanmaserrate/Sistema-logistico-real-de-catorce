@@ -645,7 +645,7 @@
             ['pin', 'Celular del reparto y paradas hechas'],
             ['flecha', 'En movimiento (la flecha dice hacia dónde)'],
             ['debil', 'Señal débil'],
-            ['sinsenal', 'Sin señal o GPS apagado'],
+            ['sinsenal', 'Sin señal'],
             ['pendiente', 'Parada pendiente'],
             ['sigue', 'La que sigue'],
             ['hechas', 'Entregada / No entregada'],
@@ -763,7 +763,7 @@
             const s = u.senal || {};
             const cod = ev.codigo;
             if (cod === 'sin_senal') return 'sin señal ' + T.texto.minutos(num(T.edadSenal(u), 0));
-            if (cod === 'gps_apagado') return 'GPS apagado ' + T.texto.minutos(num(T.edadSenal(u), 0));
+            if (cod === 'gps_apagado') return 'sin señal ' + T.texto.minutos(num(T.edadSenal(u), 0));
             if (cod === 'en_parada') {
                 const p = nombreParada(u, sit.paradaId);
                 const seg = minutosDesde(sit.desde || (p && p.llegada));
