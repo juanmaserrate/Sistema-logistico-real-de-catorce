@@ -14,6 +14,9 @@
  * - Todo es inventado y se nota: "DEMO ALFA", "ESCUELA DEMO 5", "DEMO 03"...
  * - No hace fetch ni abre socket. Al cargarse no toca document (se puede
  *   cargar con require() en Node: server/scripts/probar_torre_demo.js).
+ * - Con { salud: true } trae además lo de la ronda 1 (server/src/contratosTorre.ts):
+ *   salud, frescura, alertas y calidad, más cuatro repartos (R26 a R29) con los casos que
+ *   faltaban. Sin eso, la respuesta es la de siempre (sirve para probar un servidor viejo).
  * - Los números del escenario (8.3, 8.4, 8.5) son las respuestas correctas de
  *   la prueba de usuario (11.3). Los conteos, la señal, la situación y la
  *   próxima parada se CALCULAN con las reglas de 5.4 y 5.5 a partir de las
@@ -271,7 +274,8 @@
                 acc: o.acc == null ? 10 : o.acc, demora: o.demora == null ? 1 : o.demora,
                 semilla: o.semilla,
                 viajes: o.viajes, tray: o.tray || [], emis: o.emis || [],
-                delDia: o.delDia || null, extra: !!o.extra
+                delDia: o.delDia || null, extra: !!o.extra,
+                caso: !!o.caso, cel: o.cel || {}
             };
             return u;
         }
@@ -459,6 +463,31 @@
             });
             unidades.push(ux);
         }
+
+        // Con { salud: true }: los casos del celular que no estaban arriba
+        /** Anda hasta `hasta` y ahí queda (quieto o sin mandar más). */
+        function casoCelular(o) {
+            var v = armarViaje(o.routeId, o.reparto, 'SAE DEMO', 1, o.g, 8), Q = v.paradas;
+            var lugar = haciaA(Q[2]._p, Q[1]._p, 1100), largo = distanciaM(Q[1]._p, lugar), t1 = o.hasta - largo / V30;
+            historial(v, 2, t1, 25);
+            unidades.push(unidad({
+                nombre: o.nombre, chofer: 'DEMO ' + o.nombre.toUpperCase(), vehiculo: 'DEMO ' + o.reparto.slice(1),
+                app: o.app, acc: 9, semilla: o.g, caso: true, cel: o.cel, viajes: [v],
+                tray: [{ ta: t1, tb: o.hasta, de: Q[1]._p, a: lugar }, { ta: o.hasta, tb: MUCHO, de: lugar, a: lugar }],
+                emis: [{ desde: fase(t1, o.hasta - 1, 2), hasta: o.hasta - 1, cada: 2 }].concat(o.quieto ? [{ desde: o.hasta + 1, hasta: o.hasta + 1, cada: 1 }] : []),
+                delDia: { puntos: 1800, cortes: 0, minSinDatos: 0 }
+            }));
+        }
+        casoCelular({ nombre: 'lima', reparto: 'R26', routeId: 9201, g: 500, hasta: -360, quieto: true, app: true });
+        casoCelular({ nombre: 'mike', reparto: 'R27', routeId: 9202, g: 510, hasta: -121, app: false, cel: { sinLatido: true } });
+        casoCelular({ nombre: 'noviembre', reparto: 'R28', routeId: 9203, g: 520, hasta: -480, app: true, cel: { gps: false, seMovio: true } });
+        casoCelular({ nombre: 'papa', reparto: 'R29', routeId: 9204, g: 530, hasta: -1020, quieto: true, app: true });
+        // El estado del celular de los de siempre (los que no están: todo bien)
+        var CELULARES = {
+            charlie: { permiso: 'en_uso' }, delta: { sinLatido: true }, eco: { ubicacion: false, sinLatido: true },
+            india: { viejo: true }, juliet: { permiso: 'no', sinLatido: true }, hotel: { sinLatido: true }
+        };
+        unidades.forEach(function (u) { var c = CELULARES[u.clave.slice(7)]; if (c) u.cel = c; });
 
         // Celular sin viaje "Reparto 31", en el depósito
         var sinViaje = {
@@ -943,20 +972,156 @@
         };
     }
 
+    // ─────────────────────────────── Lo nuevo: salud, alertas y calidad (contratosTorre.ts) ───────────────────────────────
+
+    var AL_DIA_SEG = 120, ATRASADO_SEG = 300, DETENIDO_DESDE_MIN = 3, LATIDO_CADA_SEG = 60;
+    var MINUTOS_DETENIDO = 15, UMBRAL_PCT = 90, VERSION_APP = '2.4.0';
+
+    function frescuraDe(s) {
+        if (s == null) return 'sin_datos';
+        return s <= AL_DIA_SEG ? 'al_dia' : s <= ATRASADO_SEG ? 'atrasado' : 'sin_datos';
+    }
+
+    /** Copia exacta de diagnosticoCelular (server/src/contratosTorre.ts). Si cambia allá, cambia acá. */
+    function diagnosticoCelular(e) {
+        var abrir = 'Pedile que abra la app R14 y toque «Preparar el celular».';
+        if (!e.informado) {
+            return e.datoHaceSeg != null && e.datoHaceSeg <= ATRASADO_SEG
+                ? { causa: 'sin_informar', detalle: 'Este celular todavía no informa su estado (falta actualizar la app).', accion: null }
+                : { causa: 'no_responde', detalle: 'El celular no responde: puede estar apagado, sin datos o con la app cerrada.', accion: 'Llamalo y pedile que abra la app R14.' };
+        }
+        if (e.permiso === 'no') return { causa: 'sin_permiso', detalle: 'La app no tiene permiso de ubicación.', accion: abrir };
+        if (e.ubicacionPrendida === false) return { causa: 'ubicacion_apagada', detalle: 'Tiene apagada la ubicación del celular.', accion: 'Pedile que prenda la ubicación (GPS) del celular.' };
+        if (e.permiso === 'en_uso') return { causa: 'sin_permiso_siempre', detalle: 'Le falta el permiso «Permitir todo el tiempo»: el GPS se corta cuando guarda el celular.', accion: abrir };
+        if (e.datoHaceSeg == null || e.datoHaceSeg > ATRASADO_SEG) {
+            return { causa: 'no_responde', detalle: 'El celular no responde: puede estar apagado, sin datos o con la app cerrada.', accion: 'Llamalo y pedile que abra la app R14.' };
+        }
+        var lateSinPuntos = e.latidoHaceSeg != null && e.latidoHaceSeg <= ATRASADO_SEG && (e.puntoHaceSeg == null || e.puntoHaceSeg > ATRASADO_SEG);
+        if (lateSinPuntos && (e.gpsCorriendo === false || e.seMovioSinPuntos)) {
+            return { causa: 'gps_cortado', detalle: 'El celular está prendido, pero el GPS de la app se cortó.', accion: 'Pedile que abra la app R14: se repara sola.' };
+        }
+        return { causa: 'ok', detalle: 'El celular reporta bien.', accion: null };
+    }
+
+    /** SaludCelularTorre del segundo t. */
+    function saludEn(u, r, t) {
+        var c = u.cel || {}, punto = r.posicion ? r.posicion.edadSeg : null;
+        var latido = (c.sinLatido || c.viejo) ? null : Math.round((t + u.semilla * 7) % LATIDO_CADA_SEG);
+        var dato = punto == null ? latido : latido == null ? punto : Math.min(punto, latido);
+        var e = {
+            informado: !c.viejo, permiso: c.viejo ? null : (c.permiso || 'siempre'),
+            ubicacionPrendida: c.viejo ? null : c.ubicacion !== false, gpsCorriendo: c.viejo ? null : c.gps !== false && c.permiso !== 'no',
+            datoHaceSeg: dato, puntoHaceSeg: punto, latidoHaceSeg: latido, seMovioSinPuntos: !!c.seMovio
+        };
+        var fr = frescuraDe(dato), nivel = r.senal && r.senal.nivel;
+        // Parado y sin latido: igual que ajustarSinLatido (server/src/saludCelular.ts)
+        if (latido == null && dato != null && fr !== 'al_dia' && r.estado === 'en_viaje' && nivel && nivel !== 'sin_senal' && nivel !== 'no_aplica') {
+            fr = nivel === 'debil' ? 'atrasado' : 'al_dia';
+            e.datoHaceSeg = Math.min(dato, ATRASADO_SEG);
+        }
+        var d = diagnosticoCelular(e);
+        var quieto = r.movimiento.estado === 'detenido' && r.movimiento.desde && t - segDeIso(r.movimiento.desde) >= DETENIDO_DESDE_MIN * 60;
+        return {
+            causa: d.causa, detalle: d.detalle, accion: d.accion, frescura: fr,
+            texto: fr === 'al_dia' ? (quieto ? 'Detenido · al día' : 'Al día')
+                : fr === 'atrasado' ? 'Atrasado ' + minutosTxt(dato) : dato == null ? 'Sin datos hoy' : 'Sin datos hace ' + minutosTxt(dato),
+            datoHaceSeg: dato, puntoHaceSeg: punto, latidoHaceSeg: latido, late: latido != null,
+            informado: e.informado, permiso: e.permiso, ubicacionPrendida: e.ubicacionPrendida, gpsCorriendo: e.gpsCorriendo,
+            enPantalla: c.viejo ? null : false, appVersion: c.viejo ? null : VERSION_APP, bateria: null, cargando: null
+        };
+    }
+
+    function frescuraDeFlota(repartos) {
+        var f = { al_dia: 0, atrasado: 0, sin_datos: 0, pctAlDia: null }, n = 0;
+        repartos.forEach(function (u) { if (u.estado === 'en_viaje') { f[u.salud.frescura]++; n++; } });
+        if (n) f.pctAlDia = Math.round(100 * f.al_dia / n);
+        return f;
+    }
+
+    /** RespuestaAlertas del segundo t. */
+    function alertasEn(t, opciones) {
+        var r = escenarioEn(t, { flota: opciones && opciones.flota, salud: true }), ahora = segDeIso(r.servidorAhora), out = [];
+        r.repartos.forEach(function (u) {
+            if (u.estado !== 'en_viaje') return;
+            var s = u.salud, sit = u.situacion, tipo = null, desde = null;
+            var sinGps = s.causa === 'gps_cortado' && s.puntoHaceSeg != null && s.puntoHaceSeg > ATRASADO_SEG;
+            if (sinGps) {
+                tipo = 'sin_datos';
+                desde = ahora - s.puntoHaceSeg;
+            } else if (s.frescura === 'sin_datos') {
+                var v = u.viajes.filter(function (x) { return x.routeId === u.viajeActual; })[0];
+                tipo = 'sin_datos';
+                desde = s.datoHaceSeg != null ? ahora - s.datoHaceSeg : (v && v.inicio ? segDeIso(v.inicio) : ahora);
+            } else if (sit.codigo === 'detenido' && sit.desde && ahora - segDeIso(sit.desde) >= MINUTOS_DETENIDO * 60) {
+                tipo = 'detenido_fuera_de_parada';
+                desde = segDeIso(sit.desde);
+            }
+            if (!tipo) return;
+            var min = Math.floor((ahora - desde) / 60), alta = tipo === 'sin_datos';
+            out.push({
+                id: tipo + ':' + u.driverId, tipo: tipo, prioridad: alta ? 'alta' : 'baja',
+                driverId: u.driverId, reparto: u.reparto, chofer: u.chofer, usuarioApp: u.usuarioApp,
+                titulo: u.reparto + ' · ' + (!alta ? 'detenido hace ' : sinGps ? 'sin GPS hace ' : s.datoHaceSeg != null ? 'sin datos hace ' : 'no mandó ningún dato en ') + minutosTxt(ahora - desde),
+                detalle: alta ? s.detalle : 'El celular reporta bien, pero el camión está parado fuera de una parada y del depósito.',
+                accion: alta ? s.accion : 'Llamalo para saber si tuvo un problema.',
+                desde: iso(desde), minutos: min, causa: alta ? s.causa : null,
+                reinicioPedido: u.reparto === 'R15'
+            });
+        });
+        out.sort(function (a, b) { return (a.prioridad === 'alta' ? 0 : 1) - (b.prioridad === 'alta' ? 0 : 1) || Date.parse(a.desde) - Date.parse(b.desde); });
+        return { servidorAhora: r.servidorAhora, alertas: out };
+    }
+
+    /** RespuestaCalidad: 7 días por celular, con los peores primero. */
+    function calidadEn(t, opciones) {
+        var r = escenarioEn(t, { flota: opciones && opciones.flota, salud: true });
+        // cuánto GPS suele tener cada uno; los que no están: 97
+        var BASE = { 'demo-juliet': 0, 'demo-eco': 58, 'demo-delta': 74, 'demo-charlie': 81, 'demo-noviembre': 86, 'demo-mike': 91 };
+        var dias = [], i;
+        for (i = 0; i < 7; i++) dias.push(new Date(Date.parse(DIA + 'T12:00:00Z') - i * 86400000).toISOString().slice(0, 10));
+        var cels = r.repartos.map(function (u, k) {
+            var base = BASE[u.driverId] == null ? 97 : BASE[u.driverId], azar = mulberry32(700 + k);
+            var ds = dias.map(function (dia, j) {
+                var andando = (j === 0 ? 95 : 210) + Math.floor(azar() * 30);
+                var pct = base === 0 ? 0 : Math.max(0, Math.min(100, Math.round(base + azar() * 6 - 3)));
+                var sin = Math.round(andando * (100 - pct) / 100);
+                return {
+                    dia: dia, pctConGps: pct, minAndando: andando, minSinGps: sin, cortes: Math.floor(sin / 12), puntos: (andando - sin) * 30,
+                    causaPrincipal: pct >= UMBRAL_PCT || u.salud.causa === 'ok' ? null : u.salud.detalle, cerrado: j > 0
+                };
+            });
+            var anda = 0, falta = 0;
+            ds.forEach(function (d) { anda += d.minAndando; falta += d.minSinGps; });
+            var p7 = Math.round(100 * (anda - falta) / anda);
+            return {
+                driverId: u.driverId, usuarioApp: u.usuarioApp, chofer: u.chofer, reparto: u.reparto,
+                deviceId: u.celular.deviceId, appVersion: u.salud.appVersion, ahora: u.salud, hoy: ds[0],
+                ult7: { pctConGps: p7, dias: 7, minSinGps: falta }, dias: ds,
+                nivel: p7 >= UMBRAL_PCT ? 'bien' : p7 >= 70 ? 'regular' : 'mal'
+            };
+        });
+        cels.sort(function (a, b) { return a.ult7.pctConGps - b.ult7.pctConGps; });
+        return { servidorAhora: r.servidorAhora, desde: dias[6], hasta: dias[0], umbralPct: UMBRAL_PCT, celulares: cels };
+    }
+
     /**
      * La RespuestaTorre (5.2) del segundo simulado t (0 a 180, con decimales).
      * Función pura: misma t y mismas opciones = mismo resultado, siempre.
-     * opciones: { flota?: 25 }
+     * opciones: { flota?: 25, salud?: true }
      */
     function escenarioEn(t, opciones) {
         t = Number(t);
         if (!isFinite(t)) t = 0;
         t = Math.max(0, Math.min(DURACION_SEG, t));
         var flota = opciones && Number(opciones.flota) === 25;
+        var conSalud = !!(opciones && opciones.salud);
         var M = modelo(), repartos = [], i;
         for (i = 0; i < M.unidades.length; i++) {
             if (M.unidades[i].extra && !flota) continue;
-            repartos.push(unidadEn(M.unidades[i], t));
+            if (M.unidades[i].caso && !conSalud) continue;
+            var ficha = unidadEn(M.unidades[i], t);
+            if (conSalud) ficha.salud = saludEn(M.unidades[i], ficha, t);
+            repartos.push(ficha);
         }
         repartos.sort(ordenRepartos);
 
@@ -977,7 +1142,7 @@
             }
         }
 
-        return {
+        var respuesta = {
             version: 1,
             servidorAhora: iso(t),
             dia: DIA,
@@ -997,6 +1162,13 @@
                 estadoViaje: M.sinCelular.estadoViaje, motivo: M.sinCelular.motivo
             }]
         };
+        if (conSalud) {
+            respuesta.frescura = frescuraDeFlota(repartos);
+            // Las dos reglas nuevas que manda el servidor junto con la salud
+            respuesta.reglas.alDiaSeg = AL_DIA_SEG;
+            respuesta.reglas.atrasadoSeg = ATRASADO_SEG;
+        }
+        return respuesta;
     }
 
     // ─────────────────────────────── La fuente simulada (6.3) ───────────────────────────────
@@ -1014,11 +1186,12 @@
     }
 
     /**
-     * opciones: { flota?: 25, velocidad?: 1 | 5 | 20, pausa?: boolean, t?: 0..179 }
+     * opciones: { flota?: 25, salud?: true, velocidad?: 1 | 5 | 20, pausa?: boolean, t?: 0..179 }
      */
     function crearFuente(opciones) {
         var op = opciones || {};
         var flota = Number(op.flota) === 25 ? 25 : 0;
+        var salud = !!op.salud;
         var vel = VELOCIDADES.indexOf(Number(op.velocidad)) >= 0 ? Number(op.velocidad) : 1;
         var enPausa = !!op.pausa;
         var tAncla = limpiarT(op.t), realAncla = ahoraReal();
@@ -1040,13 +1213,14 @@
 
         function entregarDatos() {
             if (!cbs) return;
-            var t = tSim(), r = escenarioEn(t, { flota: flota });
+            var t = tSim(), r = escenarioEn(t, { flota: flota, salud: salud });
             for (var i = 0; i < r.repartos.length; i++) {
                 var u = r.repartos[i];
                 if (u.posicion) ultHora[u.clave] = Date.parse(u.posicion.hora);
             }
             // ultimoT no se toca acá: lo mueve latido(), así ninguna marca del guion se saltea.
             llamar('alDatos', r);
+            llamar('alAlertas', salud ? alertasEn(t, { flota: flota }) : null);
         }
 
         function stopDe(r, e) {
@@ -1082,7 +1256,7 @@
                 var e = GUION[i];
                 if (!(e.t > ultimoT && e.t <= t)) continue;
                 if (e.tipo === 'parada') {
-                    var st = stopDe(escenarioEn(e.t, { flota: flota }), e);
+                    var st = stopDe(escenarioEn(e.t, { flota: flota, salud: salud }), e);
                     if (st) llamar('alParada', st);
                 } else if (e.tipo === 'app') {
                     llamar('alApp', { driverId: e.clave.slice(2), conectada: e.conectada, en: iso(e.t) });
@@ -1092,7 +1266,7 @@
                 if (!cbs) return;
             }
             ultimoT = t;
-            var r = escenarioEn(t, { flota: flota });
+            var r = escenarioEn(t, { flota: flota, salud: salud });
             for (i = 0; i < r.repartos.length && cbs; i++) {
                 var u = r.repartos[i];
                 if (!u.posicion) continue;
@@ -1121,7 +1295,8 @@
         function arrancarRelojes() {
             if (relojDatos) clearInterval(relojDatos);
             if (relojPuntos) clearInterval(relojPuntos);
-            relojDatos = setInterval(function () { if (!enPausa) entregarDatos(); }, 5000);
+            // a ×20, 5 s son 100 s simulados: con salud se entrega más seguido, si no los latidos parecen viejos
+            relojDatos = setInterval(function () { if (!enPausa) entregarDatos(); }, salud && vel > 5 ? 1500 : 5000);
             relojPuntos = setInterval(latido, Math.max(250, Math.round(2000 / vel)));
         }
 
@@ -1148,6 +1323,9 @@
                 if (cbs) anclar();
                 pararRelojes();
                 cbs = null;
+            },
+            pedirCalidad: function () {
+                return Promise.resolve(salud ? { estado: 'ok', datos: calidadEn(tSim(), { flota: flota }) } : { estado: 'no_disponible', datos: null });
             },
             reloj: function () { return BASE_MS + tSim() * 1000; },
             demo: {
@@ -1196,6 +1374,9 @@
         BASE_MS: BASE_MS,
         GUION: copiaGuion,
         escenarioEn: escenarioEn,
+        alertasEn: alertasEn,
+        calidadEn: calidadEn,
+        diagnosticoCelular: diagnosticoCelular,
         crearFuente: crearFuente
     };
 })();

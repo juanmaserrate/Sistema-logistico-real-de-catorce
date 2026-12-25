@@ -28,7 +28,7 @@
         { filtro: 'terminaron', clave: 'terminaron', texto: 'Terminaron' },
     ];
     const ORDENES = [['atencion', 'Atención primero'], ['numero', 'Por número'], ['atraso', 'Por atraso'], ['senal', 'Por señal']];
-    const TEXTO_SENAL = { excelente: 'Excelente', buena: 'Buena', debil: 'Débil', sin_senal: 'Sin señal', no_aplica: '—' };
+    const TEXTO_SENAL = { excelente: 'Excelente', buena: 'Buena', debil: 'Débil', sin_senal: 'Sin datos', no_aplica: '—' };
     const ESTADO_CORTO = { pendiente: 'pendiente', en_parada: 'está acá', entregada: 'entregada', no_entregada: 'no entregada', pospuesta: 'vuelve más tarde' };
     const MOTIVO_SIN_CELULAR = { manual: 'Viaje manual: no se sigue por celular', sin_paradas: 'Sin paradas cargadas', sin_usuario: 'Sin usuario de la app asignado' };
     const AHORA_CORTO = {
@@ -38,6 +38,11 @@
     const ATAJOS = [
         ['↑ ↓', 'Reparto anterior / siguiente'], ['← →', 'Parada anterior / siguiente'], ['Enter', 'Centrar en el celular'],
         ['S', 'Seguir'], ['F', 'Toda la flota'], ['D', '2D / 3D'], ['P', 'Modo pared', 'pared'], ['/', 'Buscar'], ['Esc', 'Volver un paso'],
+    ];
+    const COLUMNAS_CEL = [
+        ['Reparto', ''], ['Chofer', ''], ['Ahora', ''], ['Con GPS hoy', 'n', 'De lo que anduvo hoy, qué parte tuvo GPS'],
+        ['Con GPS 7 días', 'n', 'De lo que anduvo en los últimos 7 días, qué parte tuvo GPS'],
+        ['Minutos sin GPS', 'n', 'Minutos de hoy que anduvo sin mandar ubicación'], ['Versión de la app', ''],
     ];
     const AVISO_MS = 6000;
     const MAX_AVISOS = 3;
@@ -70,6 +75,8 @@
             previaTimer: null,
             unidadesSel: '',
             avisos: [],
+            alertas: new Map(), alertasPrimera: true, alertasCerradas: false,
+            celus: new Map(),        // driverId -> fila de la pestaña Celulares
             ultimoElegido: null,
             ticN: 0,
         };
@@ -184,6 +191,11 @@
         con.appendChild(conPunto); con.appendChild(conTxt);
         const reloj = el('span', 'r14t-reloj');
         reloj.title = 'Hora de Buenos Aires';
+        const indic = el('span', 'r14t-indic');
+        indic.hidden = true;
+        indic.title = 'Al día = el celular está reportando bien. Se cuentan solo los repartos en viaje.';
+        const indicN = el('b', ''), indicT = el('span', '', ' de flota al día');
+        indic.appendChild(indicN); indic.appendChild(indicT);
         const conts = el('div', 'r14t-conts');
         conts.setAttribute('role', 'group');
         conts.setAttribute('aria-label', 'Filtrar por estado');
@@ -201,14 +213,14 @@
                 const activo = e.filtro.contador;
                 T.fijarFiltro({ contador: (activo === c.filtro && c.filtro !== 'todos') ? 'todos' : c.filtro });
             });
-            contBtn.set(c.filtro, { b, n, c });
+            contBtn.set(c.filtro, { b, n, c, t });
             conts.appendChild(b);
         }
         const paradasTot = el('span', 'r14t-paradas');
         const parN = el('b', '', '0'), parM = el('b', '', '0');
         paradasTot.appendChild(el('span', '', 'Paradas '));
         paradasTot.appendChild(parN);
-        paradasTot.appendChild(el('span', '', ' de '));
+        paradasTot.appendChild(el('span', '', ' hechas · faltan '));
         paradasTot.appendChild(parM);
         conts.appendChild(paradasTot);
         const der = el('div', 'r14t-barra-der');
@@ -220,14 +232,14 @@
         bPared.setAttribute('aria-label', 'Modo pared');
         bPared.addEventListener('click', () => { const e = E(); if (e) T.fijarPared(!e.pared); });
         der.appendChild(bAyuda); der.appendChild(bPared);
-        fila.appendChild(titulo); fila.appendChild(con); fila.appendChild(reloj); fila.appendChild(conts); fila.appendChild(der);
+        fila.appendChild(titulo); fila.appendChild(con); fila.appendChild(reloj); fila.appendChild(indic); fila.appendChild(conts); fila.appendChild(der);
         barra.appendChild(fila);
 
         // ─────────── Pestañas ───────────
         const pestanas = el('div', 'r14t-pestanas');
         pestanas.setAttribute('role', 'tablist');
         const pest = new Map();
-        for (const [nombre, txt, ic] of [['repartos', 'Repartos', 'list'], ['mapa', 'Mapa', 'map'], ['novedades', 'Novedades', 'bell']]) {
+        for (const [nombre, txt, ic] of [['repartos', 'Repartos', 'list'], ['mapa', 'Mapa', 'map'], ['novedades', 'Novedades', 'bell'], ['celulares', 'Celulares', 'smartphone']]) {
             const b = botonIcono('r14t-pest r14t-pest-' + nombre, ic, txt);
             b.setAttribute('role', 'tab');
             b.setAttribute('aria-selected', 'false');
@@ -336,7 +348,54 @@
         nov.appendChild(novVacio);
         nov.appendChild(novLista);
 
+        // Alertas: pocas, cada una con lo que hay que hacer
+        const alertas = el('section', 'r14t-alertas');
+        alertas.setAttribute('aria-label', 'Alertas');
+        const alCab = el('button', 'r14t-b r14t-alertas-cab');
+        alCab.type = 'button';
+        const alIc = el('span', 'r14t-ic r14t-grupo-ic'); ponerIcono(alIc, 'chevron-down', 16);
+        const alTit = el('span', 'r14t-alertas-tit');
+        alCab.appendChild(alIc); alCab.appendChild(alTit);
+        alCab.addEventListener('click', () => { S.alertasCerradas = !S.alertasCerradas; pintarAlertas(); });
+        const alVacio = el('div', 'r14t-alertas-vacio');
+        const alLista = el('div', 'r14t-alertas-lista');
+        alertas.appendChild(alCab); alertas.appendChild(alVacio); alertas.appendChild(alLista);
+
+        // Pestaña Celulares: ocupa el lugar del mapa
+        const celus = el('section', 'r14t-celus');
+        celus.setAttribute('aria-label', 'Celulares');
+        const ceCab = el('div', 'r14t-celus-cab');
+        const ceNom = el('div', 'r14t-celus-nom');
+        const ceSub = el('div', 'r14t-celus-sub');
+        ceNom.appendChild(el('h2', 'r14t-celus-tit', 'Celulares')); ceNom.appendChild(ceSub);
+        const ceExcel = boton('r14t-boton', 'Bajar Excel');
+        ceExcel.addEventListener('click', () => {
+            ceExcel.disabled = true;
+            const listo = () => { S.bajando = false; pintarCelulares(); };
+            S.bajando = true;
+            T.bajarCalidad().then(listo, listo);
+        });
+        const ceCerrar = botonIcono('r14t-bi', 'x', null, 'Volver al mapa (Esc)');
+        ceCerrar.setAttribute('aria-label', 'Volver al mapa');
+        ceCerrar.addEventListener('click', () => T.fijarPestana(E() && E().tamano === 'c' ? 'mapa' : 'repartos'));
+        ceCab.appendChild(ceNom); ceCab.appendChild(ceExcel); ceCab.appendChild(ceCerrar);
+        const ceVacio = el('div', 'r14t-vacio');
+        const ceVacioTxt = el('div', 'r14t-vacio-txt'); ceVacio.appendChild(ceVacioTxt);
+        const ceCaja = el('div', 'r14t-celus-caja');
+        const ceTabla = el('table', 'r14t-tabla');
+        const ceHead = el('thead', ''), ceTr = el('tr', ''), ceBody = el('tbody', '');
+        for (const [t, tipo, ayudaCol] of COLUMNAS_CEL) {
+            const th = el('th', tipo === 'n' ? 'r14t-num' : '', t);
+            th.setAttribute('scope', 'col');
+            if (ayudaCol) th.title = ayudaCol;
+            ceTr.appendChild(th);
+        }
+        ceHead.appendChild(ceTr); ceTabla.appendChild(ceHead); ceTabla.appendChild(ceBody); ceCaja.appendChild(ceTabla);
+        celus.appendChild(ceCab); celus.appendChild(ceVacio); celus.appendChild(ceCaja);
+        cuerpo.appendChild(celus);
+
         lado.appendChild(pestanas);
+        lado.appendChild(alertas);
         lado.appendChild(cab);
         lado.appendChild(col);
         lado.appendChild(nov);
@@ -378,16 +437,22 @@
         const vUlt = dato('ÚLTIMO PUNTO');
         const vPrec = dato('PRECISIÓN');
         const vVel = dato('VELOCIDAD');
+        // Qué le pasa al celular y qué hacer (salud.detalle y salud.accion)
+        const dSalud = el('div', 'r14t-salud');
+        const dSaludTit = el('div', 'r14t-salud-tit'), dSaludDet = el('div', 'r14t-salud-det'), dSaludAcc = el('div', 'r14t-salud-acc');
+        dSalud.appendChild(dSaludTit); dSalud.appendChild(dSaludDet); dSalud.appendChild(dSaludAcc);
         const dSenalDet = el('div', 'r14t-det-senal');
         const dApp = el('div', 'r14t-det-app');
         const dAcc = el('div', 'r14t-det-acc');
         const bCentrar = botonIcono('r14t-boton', 'locate-fixed', 'Centrar');
         const bSeguir = botonIcono('r14t-boton', 'navigation', 'Seguir');
+        const bSuMapa = botonIcono('r14t-boton', 'map', 'Seguir en su mapa', 'Abre el recorrido de este reparto en una pestaña nueva');
+        bSuMapa.addEventListener('click', () => { const u = elegida(); if (u) T.abrirSuMapa(u.clave); });
         const bAbrir = botonIcono('r14t-boton', 'external-link', 'Abrir viaje');
         bCentrar.addEventListener('click', () => { T.camara('centrar'); if (E() && E().tamano === 'c') T.fijarPestana('mapa'); });
         bSeguir.addEventListener('click', () => { const e = E(); if (!e) return; const si = !e.siguiendo; T.seguir(si, 'boton'); if (si && e.tamano === 'c') T.fijarPestana('mapa'); });
         bAbrir.addEventListener('click', () => { const u = elegida(); const v = u && T.viajeEnFoco(u); if (v && v.tripId) T.abrirViaje(v.tripId); });
-        dAcc.appendChild(bCentrar); dAcc.appendChild(bSeguir); dAcc.appendChild(bAbrir);
+        dAcc.appendChild(bCentrar); dAcc.appendChild(bSeguir); dAcc.appendChild(bSuMapa); dAcc.appendChild(bAbrir);
         const dAvisos = el('ul', 'r14t-det-avisos');
         dAvisos.setAttribute('aria-label', 'Avisos');
         const dLinea = el('div', 'r14t-det-linea');
@@ -399,8 +464,9 @@
         dAhora.appendChild(dAhoraIc); dAhora.appendChild(dAhoraTxt); dAhora.appendChild(dAhoraEdad);
         const dSinViaje = el('div', 'r14t-det-senal', 'Este celular manda ubicación pero hoy no tiene un viaje asignado.');
         const dArriba = el('div', 'r14t-det-arriba');
-        dArriba.appendChild(dEstado); dArriba.appendChild(dAvanceFila); dArriba.appendChild(dDatos);
-        dArriba.appendChild(dSenalDet); dArriba.appendChild(dApp); dArriba.appendChild(dSinViaje); dArriba.appendChild(dAcc);
+        // Los botones van arriba de los datos: con el recuadro de la causa quedaban fuera de la vista
+        dArriba.appendChild(dEstado); dArriba.appendChild(dSalud); dArriba.appendChild(dAvanceFila); dArriba.appendChild(dAcc);
+        dArriba.appendChild(dDatos); dArriba.appendChild(dSenalDet); dArriba.appendChild(dApp); dArriba.appendChild(dSinViaje);
         dArriba.appendChild(dAvisos);
         dScroll.appendChild(dLinea);
         det.appendChild(dVolver); det.appendChild(dCab); det.appendChild(dArriba); det.appendChild(dScroll);
@@ -482,10 +548,11 @@
             return vs[vs.length - 1];
         }
         function edadTexto(u) {
-            const s = T.edadPos(u);
-            return s == null ? 'sin ubicación' : T.texto.hace(s);
+            const s = T.edadDato(u);
+            return s == null ? (u && u.salud ? 'sin datos' : 'sin ubicación') : T.texto.hace(s);
         }
-        function nivelDe(u) { return (u && u.senal && u.senal.nivel) || 'no_aplica'; }
+        function puntoTexto(u) { const s = T.edadPos(u); return s == null ? 'sin ubicación' : T.texto.hace(s); }
+        function nivelDe(u) { return (u && u._nivel) || (u && u.senal && u.senal.nivel) || 'no_aplica'; }
         function nombreDe(u) { return u._sinViaje ? (u.etiqueta || u.usuarioApp || 'Celular sin viaje') : (u.chofer || u.usuarioApp || u.reparto || ''); }
         function avanceTexto(u, v) {
             if (!v || !v.conteo) return '';
@@ -564,10 +631,19 @@
                 attr(x.b, 'aria-pressed', e.filtro.contador === filtro ? 'true' : 'false');
                 clase(x.b, 'r14t-cont--aviso', x.c.tono === 'aviso' && v > 0);
                 clase(x.b, 'r14t-cont--mal', x.c.tono === 'mal' && v > 0);
-                attr(x.b, 'aria-label', x.c.texto + ': ' + v);
+                const nombre = filtro === 'sin_senal' ? (e.respuesta && e.respuesta.frescura ? 'Sin datos' : 'Sin señal') : x.c.texto;
+                texto(x.t, nombre);
+                attr(x.b, 'aria-label', nombre + ': ' + v);
             }
-            texto(parN, miles(c.paradasHechas)); texto(parM, miles(c.paradasTotal));
-            attr(paradasTot, 'aria-label', 'Paradas ' + c.paradasHechas + ' de ' + c.paradasTotal);
+            texto(parN, miles(c.paradasHechas)); texto(parM, miles(Math.max(0, c.paradasTotal - c.paradasHechas)));
+            attr(paradasTot, 'aria-label', 'Paradas: ' + c.paradasHechas + ' hechas, faltan ' + Math.max(0, c.paradasTotal - c.paradasHechas));
+            const fr = e.respuesta && e.respuesta.frescura;
+            const pct = fr && fr.pctAlDia != null ? Math.round(fr.pctAlDia) : null;
+            ver(indic, !!fr);
+            texto(indicN, pct == null ? '—' : pct + ' %');
+            texto(indicT, pct == null ? ' de flota al día' : ' de flota al día (' + fr.al_dia + ' de ' + (fr.al_dia + fr.atrasado + fr.sin_datos) + ')');
+            clase(indic, 'r14t-t-mal', pct != null && pct < 70);
+            clase(indic, 'r14t-t-aviso', pct != null && pct >= 70 && pct < 90);
             // conexión
             const ce = e.conexion ? e.conexion.estado : 'cargando';
             let tono = 'gris', t = 'Cargando…';
@@ -664,6 +740,9 @@
             if (!sinViaje) pintarSenal(x.senal, nivel);
             const edad = edadTexto(u);
             texto(x.edad, edad);
+            const fr = u._fr && u._fr.enViaje ? u._fr.frescura : '';
+            clase(x.edad, 'r14t-t-mal', fr === 'sin_datos');
+            clase(x.edad, 'r14t-t-aviso', fr === 'atrasado');
             const v = sinViaje ? null : viajeActual(u);
             ver(x.r2, !!v);
             if (v) { pintarAvance(x.avance, u, v); texto(x.n, avanceTexto(u, v)); }
@@ -696,7 +775,7 @@
             // etiqueta para lectores de pantalla
             const partes = [u._corto, nombre];
             if (!sinViaje) partes.push('señal ' + String(TEXTO_SENAL[nivel] || 'no aplica').toLowerCase().replace('—', 'no aplica'));
-            partes.push(T.edadPos(u) == null ? 'sin ubicación hoy' : 'último punto ' + edad);
+            partes.push(T.edadDato(u) == null ? 'sin ubicación hoy' : 'último dato ' + edad);
             if (v && v.conteo) partes.push(v.conteo.hechas + ' de ' + v.conteo.total + ' paradas');
             partes.push(est);
             attr(x.f, 'aria-label', partes.join(', '));
@@ -844,6 +923,19 @@
             texto(dEstado, ev.texto);
             clase(dEstado, 'r14t-t-mal', ev.tono === 'mal');
             clase(dEstado, 'r14t-t-aviso', ev.tono === 'aviso');
+            const f = u._fr || null;
+            ver(dSalud, !!f && (f.enViaje || !!f.detalle));
+            if (f) {
+                const tonoF = !f.enViaje ? '' : f.frescura === 'sin_datos' ? 'mal' : (f.frescura === 'atrasado' || f.grave) ? 'aviso' : '';
+                clase(dSalud, 'r14t-salud--mal', tonoF === 'mal');
+                clase(dSalud, 'r14t-salud--aviso', tonoF === 'aviso');
+                clase(dSalud, 'r14t-salud--linea', !f.detalle && !tonoF);     // todo bien: un renglón, sin recuadro
+                const seg = T.edadDato(u);
+                texto(dSaludTit, f.enViaje ? f.texto + (f.frescura === 'al_dia' && seg != null ? ' · ' + T.texto.hace(seg) : '') : 'Antes de salir');
+                ver(dSaludTit, !f.enViaje || f.frescura === 'al_dia');     // si no está al día, ya lo dice el estado, arriba
+                texto(dSaludDet, f.detalle); ver(dSaludDet, !!f.detalle);
+                texto(dSaludAcc, f.accion || ''); ver(dSaludAcc, !!f.accion);
+            }
             const v = sinViaje ? null : T.viajeEnFoco(u);
             ver(dAvanceFila, !!(v && v.conteo));
             if (v && v.conteo) {
@@ -857,17 +949,18 @@
             const s = u.senal || null;
             const nivel = nivelDe(u);
             pintarSenal(vSenalIc, nivel);
-            texto(vSenalTxt, s ? (s.texto || TEXTO_SENAL[nivel]) : '—');
+            const mismoNivel = !s || nivel === s.nivel;     // si la escala nueva dice otra cosa, manda ella
+            texto(vSenalTxt, !s ? '—' : mismoNivel && nivel !== 'sin_senal' ? (s.texto || TEXTO_SENAL[nivel]) : TEXTO_SENAL[nivel]);
+            if (f && f.enViaje && f.frescura !== 'al_dia') texto(vSenalTxt, f.frescura === 'sin_datos' ? 'Sin datos' : 'Atrasado');
             for (const k of ['ok', 'aviso', 'mal']) clase(vSenal, 'r14t-t-' + k, false);
             clase(vSenal, 'r14t-t-mal', nivel === 'sin_senal');
             clase(vSenal, 'r14t-t-aviso', nivel === 'debil');
-            attr(vUlt, 'data-edad', u.clave);
-            texto(vUlt, edadTexto(u));
+            texto(vUlt, puntoTexto(u));
             const prec = s && s.precisionM != null ? s.precisionM : (u.posicion && u.posicion.precisionM != null ? u.posicion.precisionM : null);
             texto(vPrec, prec == null ? '—' : '± ' + Math.round(prec) + ' m');
             const vel = u.posicion && u.posicion.velocidadKmh != null ? Math.round(u.posicion.velocidadKmh) + ' km/h' : '—';
             texto(vVel, vel);
-            ver(dSenalDet, !!(s && s.detalle));
+            ver(dSenalDet, !!(s && s.detalle) && mismoNivel && !(f && (f.detalle || (f.enViaje && f.frescura !== 'al_dia'))));
             if (s && s.detalle) texto(dSenalDet, s.detalle);
             ver(dSinViaje, sinViaje);
             ver(dApp, !sinViaje && !!u.celular);
@@ -876,20 +969,21 @@
                 const dd = s && s.delDia;
                 if (dd) t += ' · Hoy: ' + miles(dd.puntos) + ' puntos, ' + plural(num(dd.cortes, 0), 'corte', 'cortes') + ', ' + num(dd.minSinDatos, 0) + ' min sin datos';
                 texto(dApp, t);
-                clase(dApp, 'r14t-t-aviso', !u.celular.appConectada);
+                clase(dApp, 'r14t-t-aviso', !u.celular.appConectada && !u.salud);     // con la escala nueva, manda el recuadro
             }
             // acciones
             const conPos = !!u._pos;
             bCentrar.disabled = !conPos;
-            attr(bCentrar, 'title', conPos ? 'Centrar en el celular (Enter)' : 'Sin señal: todavía no hay ubicación');
+            attr(bCentrar, 'title', conPos ? 'Centrar en el celular (Enter)' : 'Todavía no hay ubicación');
             bSeguir.disabled = !conPos;
             txtBoton(bSeguir, e.siguiendo ? 'Dejar de seguir' : 'Seguir');
             attr(bSeguir, 'aria-pressed', e.siguiendo ? 'true' : 'false');
-            attr(bSeguir, 'title', conPos ? 'Seguir con la cámara (S)' : 'Sin señal: todavía no hay ubicación');
+            attr(bSeguir, 'title', conPos ? 'Seguir con la cámara (S)' : 'Todavía no hay ubicación');
             const puedeAbrir = typeof G.openEditTripModal === 'function' && !e.pared && e.tamano !== 'c' && !!(v && v.tripId);
             ver(bAbrir, puedeAbrir);
+            ver(bSuMapa, !sinViaje && !!u.driverId);
             // avisos
-            pintarAvisosDet(arr(u._avisos));
+            pintarAvisosDet(arr(u._avisos).filter(a => !a.celular));
             // línea de tiempo
             if (sinViaje) { dLinea.textContent = ''; S.det.viajes.clear(); }
             else pintarLinea(u, v);
@@ -999,9 +1093,9 @@
                 const destino = sec.pars.get(v.siguienteId).f;
                 if (dAhora.nextSibling !== destino || dAhora.parentNode !== sec.filas) sec.filas.insertBefore(dAhora, destino);
                 const ev = u._ev || {};
-                texto(dAhoraTxt, 'AHORA · ' + (AHORA_CORTO[ev.codigo] || 'en camino'));
+                texto(dAhoraTxt, 'AHORA · ' + (u.salud && ev.codigo === 'sin_senal' ? 'sin datos' : (AHORA_CORTO[ev.codigo] || 'en camino')));
                 attr(dAhoraEdad, 'data-edad', u.clave);
-                texto(dAhoraEdad, T.edadPos(u) == null ? '' : ' · ' + edadTexto(u));
+                texto(dAhoraEdad, T.edadDato(u) == null ? '' : ' · ' + edadTexto(u));
                 dAhora.style.setProperty('--c', T.color(u._ci));
             } else if (dAhora.parentNode === sec.filas) {
                 sec.filas.removeChild(dAhora);
@@ -1133,7 +1227,7 @@
             txtBoton(tSeguir, e.siguiendo ? 'Dejar de seguir' : 'Seguir');
             attr(tSeguir, 'aria-pressed', e.siguiendo ? 'true' : 'false');
             tSeguir.disabled = !u._pos;
-            attr(tSeguir, 'title', u._pos ? 'Seguir con la cámara (S)' : 'Sin señal: todavía no hay ubicación');
+            attr(tSeguir, 'title', u._pos ? 'Seguir con la cámara (S)' : 'Todavía no hay ubicación');
             ver(tDet, e.tamano === 'c');
         }
 
@@ -1155,7 +1249,7 @@
                 const unis = arr(e.unidades).filter(u => !u._oculta);
                 if (unis.length && !unis.some(u => u.posicion) && !arr(e.sinViaje).some(u => u.posicion)) lista.push({ k: 'nadie', tono: 'neutro', t: 'Todavía ningún celular mandó ubicación hoy.' });
                 const u = elegida();
-                if (u && !u.posicion && !u._sinViaje) lista.push({ k: 'sinpos', tono: 'neutro', t: u._corto + ' está sin señal. Estas son sus paradas.' });
+                if (u && !u.posicion && !u._sinViaje) lista.push({ k: 'sinpos', tono: 'neutro', t: u._corto + (u.salud ? ' no mandó ubicación hoy.' : ' está sin señal.') + ' Estas son sus paradas.' });
             }
             const firma = lista.map(c => c.k).join(',');
             if (carteles._firma !== firma) {
@@ -1179,7 +1273,7 @@
             const e = E(); if (!e) return;
             const p = e.pestana || 'repartos';
             attr(elRaiz, 'data-pestana', p);
-            for (const n of ['repartos', 'mapa', 'novedades']) {
+            for (const n of ['repartos', 'mapa', 'novedades', 'celulares']) {
                 const b = pest.get(n);
                 attr(b, 'aria-selected', p === n ? 'true' : 'false');
                 clase(b, 'r14t-pest--activa', p === n);
@@ -1281,6 +1375,132 @@
             return b;
         }
 
+        // ─────────── Alertas ───────────
+        function pintarAlertas() {
+            const e = E(); if (!e || !e.alertas) return;
+            const A = e.alertas, lista = arr(A.lista);
+            const altas = lista.filter(a => a.prioridad === 'alta').length;
+            texto(alTit, lista.length ? 'Alertas (' + lista.length + ')' : 'Alertas');
+            clase(alTit, 'r14t-t-mal', altas > 0);
+            alCab.disabled = !lista.length;
+            attr(alCab, 'aria-expanded', lista.length ? (S.alertasCerradas ? 'false' : 'true') : null);
+            ver(alIc, lista.length > 0);
+            ver(alVacio, !lista.length || A.estado === 'error');
+            texto(alVacio, A.estado === 'ok' ? 'Todo en orden' : A.estado === 'no_disponible' ? 'Todavía no están disponibles'
+                : A.estado === 'error' ? 'No se pudieron cargar las alertas. Se vuelve a probar en unos segundos.' : 'Cargando…');
+            ver(alLista, lista.length > 0 && !S.alertasCerradas);
+            const vivas = new Set();
+            lista.forEach((a, i) => {
+                vivas.add(a.id);
+                let x = S.alertas.get(a.id);
+                if (!x) {
+                    x = crearAlerta(a.id);
+                    S.alertas.set(a.id, x);
+                    if (!S.alertasPrimera) clase(x.b, 'r14t-alerta--entra', true);     // se anima la que llega, no el redibujo
+                }
+                x.a = a;
+                for (const p of ['alta', 'media', 'baja']) clase(x.b, 'r14t-alerta--' + p, p === a.prioridad);
+                texto(x.tit, a.titulo);
+                const t0 = msDe(a.desde);
+                texto(x.hace, isFinite(t0) ? T.texto.hace((T.ahora() - t0) / 1000) : '');
+                texto(x.det, a.detalle); ver(x.det, !!a.detalle);
+                texto(x.acc, a.accion || ''); ver(x.acc, !!a.accion);
+                ver(x.rei, !!a.reinicioPedido);
+                if (alLista.children[i] !== x.b) alLista.insertBefore(x.b, alLista.children[i] || null);
+            });
+            for (const [k, x] of S.alertas) if (!vivas.has(k)) { if (x.b.parentNode) x.b.parentNode.removeChild(x.b); S.alertas.delete(k); }
+            if (A.estado !== 'cargando') S.alertasPrimera = false;
+        }
+
+        function crearAlerta() {
+            const b = el('button', 'r14t-b r14t-alerta');
+            b.type = 'button';
+            const r1 = el('span', 'r14t-alerta-r1');
+            const tit = el('span', 'r14t-alerta-tit'), hace = el('span', 'r14t-alerta-hace');
+            r1.appendChild(tit); r1.appendChild(hace);
+            const det = el('span', 'r14t-alerta-det'), acc = el('span', 'r14t-alerta-acc');
+            const rei = el('span', 'r14t-alerta-det', 'Ya se le mandó la orden de reiniciar el GPS.');
+            b.appendChild(r1); b.appendChild(det); b.appendChild(rei); b.appendChild(acc);
+            const x = { b, tit, hace, det, acc, rei, a: null };
+            b.addEventListener('click', () => {
+                const clave = 'u-' + x.a.driverId;
+                if (!T.unidad(clave)) { T.avisar({ tono: 'neutro', texto: 'Ese reparto ya no está en la Torre de hoy.' }); return; }
+                T.elegir(clave, 'alerta');
+                const e = E();
+                if (e && e.pestana !== 'repartos') T.fijarPestana('repartos');
+            });
+            return x;
+        }
+
+        // ─────────── Celulares ───────────
+        function porciento(v) { return v == null ? '—' : Math.round(v) + ' %'; }
+        function pintarPct(n, v, umbral) {
+            texto(n, porciento(v));
+            clase(n, 'r14t-t-mal', v != null && v < 70);
+            clase(n, 'r14t-t-aviso', v != null && v >= 70 && v < umbral);
+        }
+        function diaCorto(d) { const p = String(d || '').split('-'); return p.length === 3 ? Number(p[2]) + '/' + Number(p[1]) : ''; }
+
+        function pintarCelulares() {
+            const e = E(); if (!e || !e.calidad || e.pestana !== 'celulares') return;
+            const Q = e.calidad, d = Q.datos, filas = d ? arr(d.celulares) : [];
+            const umbral = d ? num(d.umbralPct, 90) : 90;
+            ceExcel.disabled = !filas.length || !!S.bajando;
+            txtBoton(ceExcel, S.bajando ? 'Bajando…' : 'Bajar Excel');
+            texto(ceSub, d ? 'Del ' + diaCorto(d.desde) + ' al ' + diaCorto(d.hasta) + ' · los peores primero · lo esperado es ' + umbral + ' % o más' + (d.servidorAhora ? ' · actualizado a las ' + T.texto.hora(d.servidorAhora) : '') : '');
+            ver(ceVacio, !filas.length);
+            ver(ceCaja, filas.length > 0);
+            texto(ceVacioTxt, Q.estado === 'ok' ? 'Todavía no hay datos de los celulares.'
+                : Q.estado === 'no_disponible' ? 'Este informe todavía no está disponible en el servidor.'
+                    : Q.estado === 'error' ? 'No se pudo cargar el informe. Se vuelve a intentar en un minuto.' : 'Cargando…');
+            const vivas = new Set();
+            filas.forEach((c, i) => {
+                const k = String(c.driverId);
+                vivas.add(k);
+                let x = S.celus.get(k);
+                if (!x) { x = crearCelu(k); S.celus.set(k, x); }
+                const u = T.unidad('u-' + k);
+                clase(x.tr, 'r14t-celu--toca', !!u);
+                attr(x.nom, 'title', u ? 'Ver en el mapa' : null);
+                texto(x.nom, c.reparto || c.usuarioApp || '—');
+                x.nom.disabled = !u;
+                texto(x.usu, c.reparto ? c.usuarioApp : ''); ver(x.usu, !!c.reparto && !!c.usuarioApp);
+                texto(x.cho, c.chofer || '—');
+                const f = (u && u._fr) || null, s = c.ahora;
+                const enViaje = f ? f.enViaje : !!s;
+                const edad = enViaje && f && f.frescura === 'al_dia' ? T.edadDato(u) : null;     // atrasado y sin datos ya dicen hace cuánto
+                texto(x.est, enViaje ? (f ? f.texto : s.texto) + (edad != null ? ' · ' + T.texto.hace(edad) : '') : 'Sin viaje ahora');
+                const fr = !enViaje ? '' : (f ? f.frescura : s.frescura);
+                clase(x.est, 'r14t-t-mal', fr === 'sin_datos');
+                clase(x.est, 'r14t-t-aviso', fr === 'atrasado' || (fr === 'al_dia' && !!f && f.grave));
+                const causa = f ? f.detalle : (s && s.causa !== 'ok' ? s.detalle : '');
+                texto(x.cau, causa || ''); ver(x.cau, !!causa);
+                pintarPct(x.hoy, c.hoy ? c.hoy.pctConGps : null, umbral);
+                pintarPct(x.sem, c.ult7 ? c.ult7.pctConGps : null, umbral);
+                texto(x.min, c.hoy ? miles(c.hoy.minSinGps) : '—');
+                texto(x.ver, c.appVersion ? String(c.appVersion).split('+')[0] : 'no informa');
+                attr(x.ver, 'title', c.appVersion || null);     // el código completo, para soporte
+                clase(x.ver, 'r14t-celu-gris', !c.appVersion);
+                if (ceBody.children[i] !== x.tr) ceBody.insertBefore(x.tr, ceBody.children[i] || null);
+            });
+            for (const [k, x] of S.celus) if (!vivas.has(k)) { if (x.tr.parentNode) x.tr.parentNode.removeChild(x.tr); S.celus.delete(k); }
+        }
+
+        function crearCelu(k) {
+            const tr = el('tr', 'r14t-celu');
+            const celda = (c) => { const td = el('td', c || ''); tr.appendChild(td); return td; };
+            const t1 = celda();
+            const nom = el('button', 'r14t-b r14t-celu-nom'); nom.type = 'button';
+            const usu = el('div', 'r14t-celu-gris');
+            t1.appendChild(nom); t1.appendChild(usu);
+            const cho = celda(), t3 = celda('r14t-celu-ahora');
+            const est = el('div', 'r14t-celu-est'), cau = el('div', 'r14t-celu-gris');
+            t3.appendChild(est); t3.appendChild(cau);
+            const hoy = celda('r14t-num'), sem = celda('r14t-num'), min = celda('r14t-num'), vers = celda('r14t-celu-ver');
+            tr.addEventListener('click', () => { if (T.unidad('u-' + k)) { T.elegir('u-' + k, 'celulares'); T.fijarPestana('repartos'); } });
+            return { tr, nom, usu, cho, est, cau, hoy, sem, min, ver: vers };
+        }
+
         // ─────────── Avisos emergentes ───────────
         function mostrarAviso(a) {
             if (!a || !a.texto) return;
@@ -1329,7 +1549,7 @@
             for (const n of ns) {
                 const u = T.unidad(n.getAttribute('data-edad'));
                 if (!u) continue;
-                if (n === dAhoraEdad) texto(n, T.edadPos(u) == null ? '' : ' · ' + edadTexto(u));
+                if (n === dAhoraEdad) texto(n, T.edadDato(u) == null ? '' : ' · ' + edadTexto(u));
                 else texto(n, edadTexto(u));
             }
         }
@@ -1342,6 +1562,8 @@
             pintarControles();
             pintarNovedades();
             pintarPestanas();
+            pintarAlertas();
+            pintarCelulares();
             pintarLista();
             pintarDetalle();
             pintarTira();
@@ -1355,10 +1577,11 @@
 
         // ─────────── Suscripciones ───────────
         const on = (ev, fn) => S.quitar.push(T.en(ev, fn));
-        for (const ev of ['datos', 'posicion', 'parada', 'app', 'foco', 'paradaAbierta', 'resalte', 'previa', 'seguir', 'filtro', 'orden', 'capas', 'pestana', 'conexion', 'novedad', 'tema', 'pared', 'ayuda', 'leyenda', 'rastro']) on(ev, programar);
+        for (const ev of ['datos', 'posicion', 'parada', 'app', 'foco', 'paradaAbierta', 'resalte', 'previa', 'seguir', 'filtro', 'orden', 'capas', 'pestana', 'conexion', 'novedad', 'tema', 'pared', 'ayuda', 'leyenda', 'rastro', 'alertas', 'calidad']) on(ev, programar);
         on('tamano', () => { ubicar(); programar(); });
         on('seleccion', (d) => {
             const e = E();
+            if (e && e.pestana === 'celulares' && d && d.clave && d.origen !== 'datos') T.fijarPestana('repartos');     // eligió uno: vuelve el mapa
             if (e && e.tamano === 'c' && d && d.clave && d.origen !== 'mapa' && d.origen !== 'datos' && e.pestana === 'novedades') T.fijarPestana('repartos');
             pintar();
             if (d && d.clave && d.origen !== 'lista') llevarALaVista(d.clave);
@@ -1386,7 +1609,7 @@
             for (const id of S.timers) clearTimeout(id);
             S.timers.clear();
             S.prog = null;
-            S.filas.clear(); S.filasTerm.clear(); S.filasSV.clear(); S.filasSC.clear(); S.nov.clear();
+            S.filas.clear(); S.filasTerm.clear(); S.filasSV.clear(); S.filasSC.clear(); S.nov.clear(); S.alertas.clear(); S.celus.clear();
             S.det.viajes.clear();
             elRaiz.textContent = '';
             for (const a of ['data-pestana', 'data-elegido']) elRaiz.removeAttribute(a);

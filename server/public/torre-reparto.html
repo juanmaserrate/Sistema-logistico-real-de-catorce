@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#2d1178">
+    <script>
+      // Tema antes de pintar nada (igual que torre.html) + ?tema=oscuro
+      try {
+        var temaUrl = new URLSearchParams(location.search).get('tema');
+        if (temaUrl === 'oscuro' || (temaUrl !== 'claro' && localStorage.getItem('r14.theme') === 'dark')) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          document.querySelector('meta[name="theme-color"]').content = '#1a1040';
+        }
+      } catch (_) {}
+    </script>
+    <title>Reparto — Torre de Control — Real de Catorce</title>
+    <link rel="icon" type="image/png" href="/img/r14-favicon.png">
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.js"></script>
+    <link href="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.css" rel="stylesheet">
+    <link rel="stylesheet" href="/css/r14-torre-reparto.css?v=20261225a">
+    <script src="/js/r14-torre-reparto.js?v=20261225a" defer></script>
+</head>
+<body>
+<div id="reparto-root" class="r14r" data-carga="cargando">
+
+  <div id="rr-demo" class="r14r-demo" hidden>
+    <span>DEMOSTRACIÓN — datos inventados</span>
+    <button type="button" class="r14r-b" data-caso="bueno">Día bueno</button>
+    <button type="button" class="r14r-b" data-caso="rafagas">Con muchos huecos</button>
+    <button type="button" class="r14r-b" data-caso="vacio">Casi sin puntos</button>
+  </div>
+
+  <header class="r14r-cab">
+    <a id="rr-volver" class="r14r-b" href="/torre.html">‹ Torre</a>
+    <div class="r14r-quien">
+      <h1 id="rr-reparto">Reparto</h1>
+      <p id="rr-chofer"></p>
+    </div>
+    <span id="rr-estado" class="r14r-estado" hidden></span>
+    <div id="rr-frescura" class="r14r-fresca" hidden>
+      <strong id="rr-hace"></strong>
+      <span><b id="rr-fresca-texto"></b><i id="rr-fresca-causa"></i></span>
+    </div>
+    <div class="r14r-der">
+      <button type="button" id="btn-cambiar-paradas" class="r14r-b" hidden>Cambiar paradas</button>
+      <div class="r14r-fecha">
+        <button type="button" id="rr-dia-antes" class="r14r-b" aria-label="Día anterior" title="Día anterior">‹</button>
+        <input type="date" id="rr-fecha" aria-label="Elegir el día">
+        <button type="button" id="rr-dia-despues" class="r14r-b" aria-label="Día siguiente" title="Día siguiente">›</button>
+        <button type="button" id="rr-hoy" class="r14r-b">Hoy</button>
+      </div>
+    </div>
+  </header>
+
+  <p id="rr-aviso" class="r14r-aviso" role="status" hidden></p>
+  <dl id="rr-resumen" class="r14r-resumen"></dl>
+
+  <main class="r14r-cuerpo">
+    <section class="r14r-lado" aria-label="Paradas e historial">
+      <div class="r14r-pest" role="tablist">
+        <button type="button" role="tab" id="rr-tab-paradas" aria-controls="rr-paradas" aria-selected="true">Paradas</button>
+        <button type="button" role="tab" id="rr-tab-historial" aria-controls="rr-historial" aria-selected="false">Historial</button>
+      </div>
+      <div id="rr-paradas" class="r14r-lista" role="tabpanel" aria-labelledby="rr-tab-paradas"></div>
+      <div id="rr-historial" class="r14r-lista" role="tabpanel" aria-labelledby="rr-tab-historial" hidden></div>
+    </section>
+    <section class="r14r-escena" aria-label="Mapa del recorrido">
+      <div id="rr-mapa" class="r14r-mapa"></div>
+      <button type="button" id="rr-ver-todo" class="r14r-b r14r-ver-todo" hidden>Ver todo</button>
+      <div id="rr-mapa-cartel" class="r14r-mapa-cartel" hidden></div>
+    </section>
+  </main>
+
+  <footer class="r14r-pie">
+    <div class="r14r-mandos">
+      <button type="button" id="rr-play" class="r14r-b r14r-play">Reproducir</button>
+      <div class="r14r-vel" role="group" aria-label="Velocidad">
+        <button type="button" class="r14r-b" data-vel="10" aria-pressed="false">×10</button>
+        <button type="button" class="r14r-b" data-vel="30" aria-pressed="true">×30</button>
+        <button type="button" class="r14r-b" data-vel="60" aria-pressed="false">×60</button>
+      </div>
+      <span id="rr-momento" class="r14r-momento"></span>
+      <button type="button" id="rr-soltar" class="r14r-b" hidden></button>
+      <span class="r14r-ley">
+        <span><i class="r14r-m-andando"></i>Andando</span>
+        <span><i class="r14r-m-detenido"></i>Detenido</span>
+        <span title="El camión se movió pero el celular no mandó su ubicación. En el mapa se ve como línea punteada."><i class="r14r-m-sin_gps"></i>Sin GPS (punteado en el mapa)</span>
+        <span><i class="r14r-m-marca"></i>Entrega</span>
+      </span>
+    </div>
+    <div id="rr-linea" class="r14r-linea" role="slider" tabindex="0" aria-label="Hora del día">
+      <div id="rr-marcas" class="r14r-marcas"></div>
+      <div id="rr-barra" class="r14r-barra"></div>
+      <div id="rr-horas" class="r14r-horas"></div>
+      <div id="rr-cursor" class="r14r-cursor" hidden></div>
+      <div id="rr-globo" class="r14r-globo" hidden></div>
+    </div>
+  </footer>
+
+  <div id="rr-cartel" class="r14r-cartel" role="alert" hidden></div>
+</div>
+</body>
+</html>

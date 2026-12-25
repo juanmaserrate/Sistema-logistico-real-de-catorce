@@ -39,6 +39,11 @@ import { rutasDeLosPuntos, reasignarGpsDeRutas } from './gpsDeViaje';
 import { corregirSalidaDelViaje } from './salidaReal';
 import { registrarRutasAsistente } from './asistente/rutas';
 import { registrarRutasTorre, avisoDePosicion } from './torreEnVivo';
+import { limpiarEstado, limpiarLatido, guardarEstadoCelular, leerReinicio } from './saludCelular';
+import type { ConfigGpsApp, LeerTorre } from './contratosTorre';
+import { registrarRutasReparto } from './torreReparto';
+import { registrarCalidadGps } from './calidadGps';
+import { iniciarAvisosGps } from './avisosGps';
 import { createServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
@@ -313,8 +318,10 @@ app.use((req, res, next) => {
 // Asistente IA de viajes (/api/v1/asistente/*): todo pide sesion; ver src/asistente/rutas.ts
 registrarRutasAsistente(app, { prisma, requireAuth });
 // Torre de Control 3D: aislada, si falla al registrarse el resto del servidor arranca igual
+// leerTorre: la Torre ya armada, para los modulos que la necesitan (null si no se pudo registrar)
+let leerTorre: LeerTorre | null = null;
 try {
-    registrarRutasTorre(app, {
+    leerTorre = registrarRutasTorre(app, {
         prisma, requireAuth, io,
         leerConfigGps: () => leerConfigGps(),
         cortesDeGps: (ids: number[]) => cortesDeGps(ids),
@@ -326,10 +333,19 @@ try {
                 return { userId: uid, role: String(p.role || '') };
             } catch { return null; }
         },
-    });
+    }).leerTorre;
 } catch (e: any) {
     console.warn('[torre3d] no se pudo registrar:', e?.message || e);
 }
+// Torre profesional, ronda 1: vista de un reparto, calidad del GPS y avisos.
+// Cada modulo aislado: si uno falla al registrarse, los demas y el servidor arrancan igual.
+try { registrarRutasReparto(app, { prisma, requireAuth, leerTorre }); }
+catch (e: any) { console.warn('[torre-reparto] no se pudo registrar:', e?.message || e); }
+try { registrarCalidadGps(app, { prisma, requireAuth, leerTorre }); }
+catch (e: any) { console.warn('[calidad-gps] no se pudo registrar:', e?.message || e); }
+// Arranca los relojes (alertas cada 60 s; cierre del dia, mail y Excel cada 5 min). Mail y Excel nacen apagados.
+try { iniciarAvisosGps(app, { prisma, requireAuth, io, leerTorre, logAction }); }
+catch (e: any) { console.warn('[avisos-gps] no se pudo iniciar:', e?.message || e); }
 
 // ── Audit Log Helper ─────────────────────────────────────────────────────────
 async function logAction(
@@ -2717,8 +2733,15 @@ function avisarPosicionEnVivo(record: any) {
  *  lotes = todos los puntos juntos y con su hora (si no, el camino viejo de a
  *  uno); intervaloMs / distanciaM = cada cuanto toma un punto el celular. */
 type ListaGps = 'todos' | 'ninguno' | string[];
-async function leerConfigGps(): Promise<{ lotes: ListaGps; autoInicio: ListaGps; intervaloMs: number; distanciaM: number }> {
-    const porDefecto = { lotes: 'ninguno' as const, autoInicio: 'ninguno' as const, intervaloMs: 5000, distanciaM: 15 };
+const LATIDO_CADA_MS = 60000;
+async function leerConfigGps(): Promise<{
+    lotes: ListaGps; autoInicio: ListaGps; intervaloMs: number; distanciaM: number;
+    latido: ListaGps; exigirSiempre: ListaGps; reparar: ListaGps; telefonoOficina: string | null;
+}> {
+    const porDefecto = {
+        lotes: 'ninguno' as const, autoInicio: 'ninguno' as const, intervaloMs: 5000, distanciaM: 15,
+        latido: 'ninguno' as const, exigirSiempre: 'ninguno' as const, reparar: 'ninguno' as const, telefonoOficina: null
+    };
     try {
         const fila = await prisma.appSettings.findUnique({ where: { key: 'gps_config' } });
         if (!fila) return porDefecto;
@@ -2727,6 +2750,13 @@ async function leerConfigGps(): Promise<{ lotes: ListaGps; autoInicio: ListaGps;
             lotes: v.lotes === 'todos' || Array.isArray(v.lotes) ? v.lotes : 'ninguno',
             // El GPS arranca solo al abrir la app (sin esperar «Fichar entrada»)
             autoInicio: v.autoInicio === 'todos' || Array.isArray(v.autoInicio) ? v.autoInicio : 'ninguno',
+            // El celular avisa que esta vivo una vez por minuto aunque no se mueva
+            latido: v.latido === 'todos' || Array.isArray(v.latido) ? v.latido : 'ninguno',
+            // La app pide «Permitir todo el tiempo» antes de salir
+            exigirSiempre: v.exigirSiempre === 'todos' || Array.isArray(v.exigirSiempre) ? v.exigirSiempre : 'ninguno',
+            // Con la app abierta, reinicia el GPS que figura prendido pero no entrega puntos
+            reparar: v.reparar === 'todos' || Array.isArray(v.reparar) ? v.reparar : 'ninguno',
+            telefonoOficina: typeof v.telefonoOficina === 'string' && v.telefonoOficina.trim() ? v.telefonoOficina.trim().slice(0, 40) : null,
             intervaloMs: Math.min(30000, Math.max(1000, Number(v.intervaloMs) || porDefecto.intervaloMs)),
             distanciaM: Math.min(100, Math.max(0, Number.isFinite(Number(v.distanciaM)) ? Number(v.distanciaM) : porDefecto.distanciaM))
         };
@@ -2744,21 +2774,31 @@ app.get('/api/v1/tracking/config', async (req: any, res: any) => {
     const enLotes = incluye(cfg.lotes);
     // La orden de destrabar de la oficina, si hay (la app la aplica una vez)
     const destrabar = driverId ? ((await ordenesDestrabar())[driverId] || null) : null;
+    // La orden de reiniciar el GPS, por si el aviso en vivo no le llego
+    const reiniciarGps = await leerReinicio(prisma, deviceId, new Date());
     // Lo rapido va con el modo lotes: el camino viejo no da abasto cada 2 s
-    res.json({
+    const respuesta: ConfigGpsApp = {
         ...(enLotes
             ? { lotes: true, intervaloMs: cfg.intervaloMs, distanciaM: cfg.distanciaM }
             : { lotes: false, intervaloMs: 5000, distanciaM: 15 }),
         autoInicio: incluye(cfg.autoInicio),
-        destrabar
-    });
+        destrabar,
+        latido: incluye(cfg.latido),
+        latidoCadaMs: LATIDO_CADA_MS,
+        exigirSiempre: incluye(cfg.exigirSiempre),
+        reparar: incluye(cfg.reparar),
+        telefonoOficina: cfg.telefonoOficina,
+        reiniciarGps
+    };
+    res.json(respuesta);
 });
 
 /** Prender o apagar el modo nuevo, para todos o para algunos choferes.
- *  POST /api/admin/gps-config { key, lotes?, autoInicio?, intervaloMs?, distanciaM? }
- *  lotes / autoInicio: 'todos' | 'ninguno' | [driverId...] */
+ *  POST /api/admin/gps-config { key, lotes?, autoInicio?, intervaloMs?, distanciaM?, latido?, exigirSiempre?, reparar?, telefonoOficina? }
+ *  lotes / autoInicio / latido / exigirSiempre / reparar: 'todos' | 'ninguno' | [driverId...]
+ *  telefonoOficina: texto; vacio o null lo borra */
 app.post('/api/admin/gps-config', async (req: any, res: any) => {
-    const { key, lotes, autoInicio, intervaloMs, distanciaM } = req.body || {};
+    const { key, lotes, autoInicio, intervaloMs, distanciaM, latido, exigirSiempre, reparar, telefonoOficina } = req.body || {};
     if (key !== 'r14-basestop-2026') return res.status(403).json({ error: 'Forbidden' });
     const actual = await leerConfigGps();
     const lista = (v: any, antes: ListaGps): ListaGps => v === 'todos' || v === 'ninguno' ? v
@@ -2767,7 +2807,11 @@ app.post('/api/admin/gps-config', async (req: any, res: any) => {
         lotes: lista(lotes, actual.lotes),
         autoInicio: lista(autoInicio, actual.autoInicio),
         intervaloMs: intervaloMs != null ? Number(intervaloMs) : actual.intervaloMs,
-        distanciaM: distanciaM != null ? Number(distanciaM) : actual.distanciaM
+        distanciaM: distanciaM != null ? Number(distanciaM) : actual.distanciaM,
+        latido: lista(latido, actual.latido),
+        exigirSiempre: lista(exigirSiempre, actual.exigirSiempre),
+        reparar: lista(reparar, actual.reparar),
+        telefonoOficina: telefonoOficina === undefined ? actual.telefonoOficina : (String(telefonoOficina ?? '').trim().slice(0, 40) || null)
     };
     await prisma.appSettings.upsert({
         where: { key: 'gps_config' },
@@ -2787,14 +2831,28 @@ app.get('/api/admin/mapbox-uso', async (req: any, res: any) => {
 
 /** Puntos GPS en lote, con la hora en que los tomo el celular.
  *  POST /api/v1/tracking/lote
- *  { deviceId, deviceLabel?, driverId?, routeId?, points: [{ lat, lng, acc?, spd?, hdg?, t }] } (max 500) */
+ *  { deviceId, deviceLabel?, driverId?, routeId?, points: [{ lat, lng, acc?, spd?, hdg?, t }], estado?, latido? } (max 500)
+ *  Con `estado` o `latido`, `points` puede venir vacio (ver CuerpoLote en contratosTorre.ts). */
 app.post('/api/v1/tracking/lote', trackingLimiter, async (req: any, res: any) => {
     try {
         const { deviceId, deviceLabel, driverId, routeId, enviadoEn } = req.body || {};
         let { points } = req.body || {};
         const dev = String(deviceId || '').trim();
         if (!dev) return res.status(400).json({ error: 'Falta deviceId' });
-        if (!Array.isArray(points) || !points.length) return res.json({ ok: true, guardados: 0 });
+        const did = driverId != null && String(driverId).trim() !== '' ? String(driverId).trim() : null;
+        const label = deviceLabel ? String(deviceLabel).trim().slice(0, 120) : null;
+        // Como esta el celular: va a EstadoCelular, nunca a DeviceLocation. No tira error.
+        const guardarSalud = (ultimoPuntoEn: Date | null) => {
+            const ahora = new Date();
+            return guardarEstadoCelular(prisma, {
+                deviceId: dev, driverId: did, deviceLabel: label, ultimoPuntoEn,
+                estado: limpiarEstado(req.body.estado), latido: limpiarLatido(req.body.latido, enviadoEn, ahora)
+            }, ahora);
+        };
+        if (!Array.isArray(points) || !points.length) {
+            await guardarSalud(null);
+            return res.json({ ok: true, guardados: 0 });
+        }
         if (points.length > 500) return res.status(400).json({ error: 'Máximo 500 puntos por lote' });
         // Celular con el reloj desfasado (los hay: ver driver-status). La hora
         // de cada punto es la del reloj del celular, asi que se corrige con la
@@ -2810,8 +2868,6 @@ app.post('/api/v1/tracking/lote', trackingLimiter, async (req: any, res: any) =>
         }
 
         const rid = routeId != null && String(routeId).trim() !== '' && Number.isFinite(Number(routeId)) ? Number(routeId) : null;
-        const did = driverId != null && String(driverId).trim() !== '' ? String(driverId).trim() : null;
-        const label = deviceLabel ? String(deviceLabel).trim().slice(0, 120) : null;
 
         // El ultimo punto guardado de este celular (memoria, o la base)
         let anterior = _ultimoPuntoPorCelular.get(dev) || null;
@@ -2846,7 +2902,10 @@ app.post('/api/v1/tracking/lote', trackingLimiter, async (req: any, res: any) =>
             buenos = buenos.filter((p) => p.t > anterior!.t || !ya.some((x) => Math.abs(x - p.t.getTime()) < SEPARACION_MINIMA_MS));
             descartados.repetidos += antes - buenos.length;
         }
-        if (!buenos.length) return res.json({ ok: true, guardados: 0, descartados });
+        if (!buenos.length) {
+            await guardarSalud(null);
+            return res.json({ ok: true, guardados: 0, descartados });
+        }
 
         // Cada punto va al viaje que ESTE chofer tenia en curso a esa hora, no
         // al que tiene elegido el celular: con dos o tres viajes en el dia, el
@@ -2872,6 +2931,8 @@ app.post('/api/v1/tracking/lote', trackingLimiter, async (req: any, res: any) =>
         if (!previo || ultimo.t >= previo.t) _ultimoPuntoPorCelular.set(dev, { lat: ultimo.lat, lng: ultimo.lng, t: ultimo.t });
         avisarPosicionEnVivo(record);
         res.json({ ok: true, guardados: buenos.length, descartados });
+        // Despues de responder: el celular no espera por esto. Un lote atrasado no hace retroceder la hora.
+        void guardarSalud(anterior && anterior.t > ultimo.t ? anterior.t : ultimo.t);
 
         const ridUltimo = rutaDe.get(ultimo) ?? rid;
         if (ridUltimo != null) {

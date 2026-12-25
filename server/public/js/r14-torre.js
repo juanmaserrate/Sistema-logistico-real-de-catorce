@@ -36,6 +36,16 @@
     // ─────────────────────────────── Constantes ───────────────────────────────
 
     const API_EN_VIVO = '/api/v1/torre/en-vivo';
+    const API_ALERTAS = '/api/v1/torre/alertas';
+    const API_CALIDAD = '/api/v1/torre/calidad-gps';
+    // La escala de la Torre (server/src/contratosTorre.ts): hasta 2 min al dia, hasta 5 atrasado, mas es sin datos
+    const AL_DIA_SEG = 120;
+    const ATRASADO_SEG = 300;
+    const DETENIDO_DESDE_MIN = 3;
+    const CALIDAD_CADA_TICS = 60;
+    // Las causas que hacen que la ubicacion del mapa no sea confiable, aunque el celular este vivo
+    const CAUSAS_GRAVES = { sin_permiso: 'Sin permiso de ubicación', ubicacion_apagada: 'Ubicación apagada', gps_cortado: 'GPS cortado' };
+    const NO_RESPONDE = { causa: 'no_responde', detalle: 'El celular no responde: puede estar apagado, sin datos o con la app cerrada.', accion: 'Llamalo y pedile que abra la app R14.' };
     const COLORES = ['#2563eb', '#164e63', '#c026d3', '#1e3a8a', '#7c3aed', '#0369a1', '#4c1d95', '#0f172a'];
     const SONDEO_MS = 15000;
     const TOPE_PEDIDO_MS = 12000;
@@ -175,15 +185,84 @@
         return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
     }
 
+    function frescuraDe(seg) {
+        if (seg == null) return 'sin_datos';
+        return seg <= AL_DIA_SEG ? 'al_dia' : (seg <= ATRASADO_SEG ? 'atrasado' : 'sin_datos');
+    }
+
+    /** Un celular que no late y esta parado no manda nada (el GPS informa recien a los 5 m).
+     *  Mientras la señal de siempre no diga «sin señal», no se lo da por callado.
+     *  Mismo criterio que ajustarSinLatido en server/src/saludCelular.ts. */
+    function frescuraDeUnidad(u, seg) {
+        const f = frescuraDe(seg), s = (u && u.salud) || {}, n = u && u.senal && u.senal.nivel;
+        if (f === 'al_dia' || seg == null || s.late !== false || u.estado !== 'en_viaje' || !n || n === 'sin_senal' || n === 'no_aplica') return f;
+        return n === 'debil' ? 'atrasado' : 'al_dia';
+    }
+
+    /** Lo que se muestra del celular (contrato §2), con la edad corriendo sola entre dos respuestas.
+     *  → null si el servidor todavia no manda `salud` (ahi vale todo lo de siempre). */
+    function saludVisible(u, datoSeg, minDetenido) {
+        const s = u && u.salud;
+        if (!s) return null;
+        const frescura = frescuraDeUnidad(u, datoSeg);
+        const sit = u.situacion || {};
+        const anda = !!u._puntoNuevo || (u.movimiento && u.movimiento.estado === 'en_movimiento');
+        const detenido = (sit.codigo === 'detenido' && num(minDetenido, 0) >= DETENIDO_DESDE_MIN) || (!anda && /^Detenido/.test(s.texto || ''));
+        let texto;
+        if (frescura === 'al_dia') texto = detenido ? 'Detenido · al día' : 'Al día';
+        else if (frescura === 'atrasado') texto = 'Atrasado ' + minutosTexto(datoSeg);
+        else texto = datoSeg == null ? 'Sin datos hoy' : 'Sin datos hace ' + minutosTexto(datoSeg);
+        let d = { causa: s.causa || 'ok', detalle: s.detalle || '', accion: s.accion || null };
+        // lo que cambio despues de la ultima respuesta
+        if (u._puntoNuevo && (d.causa === 'no_responde' || d.causa === 'gps_cortado')) d = { causa: 'ok', detalle: '', accion: null };
+        if (frescura === 'sin_datos' && (d.causa === 'ok' || d.causa === 'sin_informar' || !d.detalle)) d = NO_RESPONDE;
+        const grave = Object.prototype.hasOwnProperty.call(CAUSAS_GRAVES, d.causa);
+        const preventivo = grave || d.causa === 'sin_permiso_siempre';
+        const contar = u.estado === 'en_viaje' ? (d.causa !== 'ok' && (frescura !== 'al_dia' || preventivo)) : (u.estado === 'sin_iniciar' && preventivo);
+        return { frescura, texto, causa: d.causa, detalle: contar ? d.detalle : '', accion: contar ? d.accion : null, grave, preventivo, enViaje: u.estado === 'en_viaje' };
+    }
+
+    /** ¿Esta sin datos? Con `salud` manda la escala nueva; si no, la señal de siempre. */
+    function sinDatosDe(u) {
+        if (u && u.salud) return u.estado === 'en_viaje' && (u._fr ? u._fr.frescura : u.salud.frescura) === 'sin_datos';
+        return !!(u && u.senal && u.senal.nivel === 'sin_senal');
+    }
+
+    /** Las barritas tienen que decir lo mismo que la frescura. */
+    function nivelVisible(u) {
+        const s = (u && u.senal) || {}, n = s.nivel || 'no_aplica';
+        const f = u && u._fr;
+        if (!f || !f.enViaje) return n;
+        if (f.frescura === 'sin_datos') return 'sin_senal';
+        if (f.frescura === 'atrasado') return 'debil';
+        if (n === 'sin_senal') return 'buena';
+        return (n === 'debil' && (s.causa === 'demorado' || s.causa === 'detenido_largo' || s.causa === 'atrasado')) ? 'buena' : n;
+    }
+
     /** La frase y el tono que se muestran (Doc 02 §10.4). Gana la primera que se cumple. */
     function estadoVisible(u, edadSenalSeg, minDetenido) {
         const s = u.senal || {}, sit = u.situacion || {};
         const cuanto = (edadSenalSeg == null) ? '' : ' ' + hace(edadSenalSeg);
         if (u.estado === 'terminado')   return { codigo: 'termino',     tono: 'neutro', texto: sit.texto || 'Terminó' };
+        const f = u._fr;
+        if (f && f.enViaje) {
+            if (f.frescura === 'sin_datos') return { codigo: 'sin_senal', tono: 'mal', texto: f.texto };
+            const r = estadoSegunSituacion(u, minDetenido);
+            if (sit.codigo === 'detenido') r.texto = 'Detenido · al día' + (minDetenido >= 1 ? ' (' + minutosTexto(minDetenido * 60) + ')' : '');
+            if (!u.posicion || !r.texto) r.texto = f.texto;
+            const antes = f.frescura === 'atrasado' ? f.texto : (f.grave ? CAUSAS_GRAVES[f.causa] : '');
+            if (antes) { r.tono = 'aviso'; r.texto = (r.texto === f.texto || sit.codigo === 'detenido') ? antes : antes + ' · ' + r.texto; }
+            return r;
+        }
         // Una sola frase para todo lo que es "sin señal" (cortado, GPS apagado o sin ubicación hoy)
         if (s.nivel === 'sin_senal')    return { codigo: 'sin_senal',   tono: 'mal',    texto: 'Sin señal' + cuanto };
         if (u.estado === 'sin_iniciar') return { codigo: 'sin_salir',   tono: 'neutro', texto: 'Todavía no salió' };
         if (!u.posicion)                return { codigo: 'sin_senal',   tono: 'mal',    texto: 'Sin señal' + cuanto };
+        return estadoSegunSituacion(u, minDetenido);
+    }
+
+    function estadoSegunSituacion(u, minDetenido) {
+        const sit = u.situacion || {};
         if (sit.codigo === 'en_parada')            return { codigo: 'en_parada',     tono: 'ok',     texto: sit.texto };
         if (sit.codigo === 'en_parada_sin_marcar') return { codigo: 'parece_parada', tono: 'aviso',  texto: sit.texto };
         if (sit.codigo === 'en_deposito')          return { codigo: 'en_deposito',   tono: 'neutro', texto: sit.texto };
@@ -215,13 +294,18 @@
         const v = viajeActualDe(u);
         const c = (v && v.conteo) || {};
         const plural = (n, uno, varios) => n + ' ' + (n === 1 ? uno : varios);
-        if (s.nivel === 'sin_senal' && u.estado === 'en_viaje') {
+        const f = u._fr && u._fr.enViaje ? u._fr : null;
+        // celular: true = la ficha ya lo dice en su recuadro del celular (no se repite en la lista de avisos)
+        if (f && f.frescura === 'sin_datos') out.push({ n: 1, tono: 'mal', icono: 'signal-zero', texto: f.texto, celular: true });
+        else if (f && f.frescura === 'atrasado') out.push({ n: 4, tono: 'aviso', icono: 'clock', texto: f.texto, celular: true });
+        if (u._fr && u._fr.preventivo && u._fr.detalle && !(f && f.frescura === 'sin_datos')) out.push({ n: 13, tono: u._fr.grave ? 'aviso' : 'neutro', icono: 'smartphone', texto: u._fr.detalle, celular: true });
+        if (!f && s.nivel === 'sin_senal' && u.estado === 'en_viaje') {
             const e = edadSenalSeg != null ? edadSenalSeg : s.sinDatosSeg;
             out.push({ n: 1, tono: 'mal', icono: 'signal-zero', texto: e != null ? 'Sin señal ' + hace(e) : 'Sin señal' });
         }
         if (sit.codigo === 'en_parada_sin_marcar') out.push({ n: 2, tono: 'aviso', icono: 'circle-help', texto: 'Parece estar en una parada y no marcó' });
         if (sit.codigo === 'detenido' && num(minDetenido, 0) >= 10) out.push({ n: 3, tono: 'aviso', icono: 'pause', texto: 'Detenido hace ' + minutosTexto(num(minDetenido, 0) * 60) });
-        if (s.nivel === 'debil') out.push({ n: 4, tono: 'aviso', icono: 'signal-low', texto: 'Señal débil' });
+        if (f ? (f.frescura === 'al_dia' && nivelVisible(u) === 'debil') : s.nivel === 'debil') out.push({ n: 4, tono: 'aviso', icono: 'signal-low', texto: 'Señal débil' });
         if (num(c.noEntregadas, 0) > 0) out.push({ n: 5, tono: 'mal', icono: 'x', texto: c.noEntregadas + ' sin entregar' });
         if (num(c.pospuestas, 0) > 0) out.push({ n: 6, tono: 'aviso', icono: 'rotate-ccw', texto: c.pospuestas + ' para volver más tarde' });
         if (v && arr(v.paradas).some(p => p && p.marcadaLejos)) out.push({ n: 7, tono: 'aviso', icono: 'triangle-alert', texto: 'Marcó lejos de la escuela' });
@@ -247,7 +331,7 @@
             else if (u.estado === 'sin_iniciar') c.sinSalir++;
             else if (u.estado === 'terminado') c.terminaron++;
             if (tieneAviso(u)) c.conAviso++;
-            if (u.senal && u.senal.nivel === 'sin_senal') c.sinSenal++;
+            if (sinDatosDe(u)) c.sinSenal++;
             for (const v of arr(u.viajes)) {
                 c.paradasHechas += num(v.conteo && v.conteo.hechas, 0);
                 c.paradasTotal += num(v.conteo && v.conteo.total, 0);
@@ -269,6 +353,7 @@
 
     /** Segundos sin señal (para "mas tiempo sin señal primero"). Nunca = Infinity. */
     function segSinSenal(u, ahoraMs) {
+        if (u.salud) return (u._tDato != null && isFinite(ahoraMs)) ? Math.max(0, (ahoraMs - u._tDato) / 1000) : Infinity;
         if (u._tSenal != null && isFinite(ahoraMs)) return Math.max(0, (ahoraMs - u._tSenal) / 1000);
         const s = u.senal || {};
         if (s.sinDatosSeg != null) return num(s.sinDatosSeg, 0);
@@ -309,7 +394,7 @@
         if (c === 'numero') return lista.sort(compararNumero);
         if (c === 'senal') {
             return lista.sort((a, b) => {
-                const ra = RANGO_SENAL[(a.senal && a.senal.nivel) || 'no_aplica'], rb = RANGO_SENAL[(b.senal && b.senal.nivel) || 'no_aplica'];
+                const ra = RANGO_SENAL[nivelVisible(a)], rb = RANGO_SENAL[nivelVisible(b)];
                 return ((ra == null ? 4 : ra) - (rb == null ? 4 : rb)) || compararNumero(a, b);
             });
         }
@@ -365,7 +450,7 @@
         switch (contador) {
             case 'en_viaje': return u.estado === 'en_viaje';
             case 'con_aviso': return tieneAviso(u);
-            case 'sin_senal': return !!(u.senal && u.senal.nivel === 'sin_senal');
+            case 'sin_senal': return sinDatosDe(u);
             case 'sin_salir': return u.estado === 'sin_iniciar';
             case 'terminaron': return u.estado === 'terminado';
             default: return true;
@@ -475,7 +560,7 @@
         const hVieja = (u && u._ultHora != null) ? u._ultHora : ms(u && u.posicion && u.posicion.hora);
         if (!u || !isFinite(hNueva) || (isFinite(hVieja) && hNueva <= hVieja)) { res.ignorar = true; return res; }
         const nivel = u.senal && u.senal.nivel;
-        res.pedirFresco = nivel === 'sin_senal' || nivel === 'debil';
+        res.pedirFresco = u._fr ? (u._fr.enViaje && u._fr.frescura !== 'al_dia') : (nivel === 'sin_senal' || nivel === 'debil');
         if (!aviso.mostrable) return res;
         const desde = u._pos || (u.posicion ? { lat: u.posicion.lat, lng: u.posicion.lng } : null);
         if (!desde) { res.mover = 'saltar'; return res; }
@@ -592,7 +677,11 @@
             if (u.estado === 'terminado' && a.estado !== 'terminado') out.push(novedad('termino', u, t, 'ok', 'flag', n + ' terminó el reparto', null, true));
             // señal
             const na = a.senal && a.senal.nivel, nb = u.senal && u.senal.nivel;
-            if (nb === 'sin_senal' && na !== 'sin_senal') {
+            if (u.salud && a.salud) {
+                const sa = sinDatosDe(a), sb = sinDatosDe(u);
+                if (sb && !sa) out.push(novedad('sin_senal', u, t, 'mal', 'signal-zero', n + ' dejó de mandar datos', null, true));
+                else if (sa && !sb && u.estado === 'en_viaje') out.push(novedad('volvio', u, t, 'ok', 'signal', n + ' volvió a mandar ubicación', null, true));
+            } else if (nb === 'sin_senal' && na !== 'sin_senal') {
                 out.push(novedad('sin_senal', u, t, 'mal', 'signal-zero', n + ' se quedó sin señal', null, true));
             } else if (na === 'sin_senal' && nb && nb !== 'sin_senal' && nb !== 'no_aplica') {
                 out.push(novedad('volvio', u, t, 'ok', 'signal', n + ' volvió a mandar ubicación', null, true));
@@ -743,6 +832,7 @@
         let tSig = null, tYa = null, tBloqueo = null, bloqueado = false, yaPedido = false;
         let fallos = 0, estadoConexion = null;
         let socket = null, propio = false, tEspera = null, esperas = 0, alVis = null;
+        let alertasEnVuelo = false, sinAlertas = false;   // sinAlertas: el servidor no tiene la ruta (404)
         const H = {};
 
         function conexion(e, info) {
@@ -790,6 +880,7 @@
                         fallos = 0;
                         try { cb.alDatos(datos); } catch (err) { console.error('[R14Torre] alDatos', err); }
                         conexion('ok');
+                        pedirAlertas(datos);
                     } else if (resultado === 'sin_sesion' || resultado === 'sin_permiso') {
                         frenado = true;
                         conexion(resultado);
@@ -801,6 +892,18 @@
                     if (resultado === 'ok') programar(SONDEO_MS);
                     else { programar(REINTENTOS_MS[Math.min(fallos, REINTENTOS_MS.length - 1)]); fallos++; }
                 });
+        }
+
+        /** Las alertas van aparte: si la ruta no esta o falla, el resto de la Torre sigue igual. */
+        function pedirAlertas(datos) {
+            if (!activo || alertasEnVuelo || sinAlertas) return;
+            if (!datos.frescura) { cb.alAlertas && cb.alAlertas(null); return; }     // servidor viejo: ni se pregunta
+            alertasEnVuelo = true;
+            G.fetch(origenServidor() + API_ALERTAS, { headers: cabeceras(), cache: 'no-store' })
+                .then(res => { if (res.status === 404) sinAlertas = true; return res.ok ? res.json() : null; })
+                .catch(() => null)
+                .then(r => { alertasEnVuelo = false; if (activo && cb.alAlertas) cb.alAlertas(r, !r && !sinAlertas); })
+                .catch(e => console.error('[R14Torre] alAlertas', e));
         }
 
         function pedirYa(esperaMs) {
@@ -821,11 +924,13 @@
         H.app = function (a) { if (a && cb) try { cb.alApp(a); } catch (e) { console.error('[R14Torre] alApp', e); } };
         H.stop = function (d) { const s = d && (d.stop || d); if (s && s.id != null && cb) try { cb.alParada(s); } catch (e) { console.error('[R14Torre] alParada', e); } };
         H.cambio = function () { pedirYa(500); };
+        H.alertas = function (r) { if (r && Array.isArray(r.alertas) && cb && cb.alAlertas) try { sinAlertas = false; cb.alAlertas(r); } catch (e) { console.error('[R14Torre] alAlertas', e); } };
         H.rechazo = function (d) { const m = d && d.motivo === 'sin_permiso' ? 'sin_permiso' : 'sin_sesion'; frenado = true; clearTimeout(tSig); conexion(m); };
         const EVENTOS = [
             ['connect', 'connect'], ['disconnect', 'disconnect'], ['torre:posicion', 'posicion'], ['torre:app', 'app'],
             ['stop:updated', 'stop'], ['route:updated', 'cambio'], ['trip:updated', 'cambio'], ['trip:created', 'cambio'],
             ['trip:deleted', 'cambio'], ['trips:bulkDeleted', 'cambio'], ['torre:rechazo', 'rechazo'],
+            ['torre:alertas', 'alertas'],
         ];
 
         function mirar(ver) {
@@ -877,7 +982,7 @@
             iniciar(callbacks) {
                 if (activo) return;
                 cb = callbacks || {};
-                activo = true; frenado = false; fallos = 0; estadoConexion = null; pendiente = null;
+                activo = true; frenado = false; fallos = 0; estadoConexion = null; pendiente = null; sinAlertas = false;
                 if (!token()) { frenado = true; conexion('sin_sesion'); return; }
                 pedir(false);
                 buscarSocket();
@@ -901,7 +1006,30 @@
                 if (!token()) { frenado = true; conexion('sin_sesion'); return; }
                 if (!socket) buscarSocket();
                 clearTimeout(tSig); tSig = null;
+                sinAlertas = false;
                 pedir(false);
+            },
+            /** → { estado: 'ok' | 'no_disponible' | 'error', datos } */
+            pedirCalidad() {
+                return G.fetch(origenServidor() + API_CALIDAD, { headers: cabeceras(), cache: 'no-store' })
+                    .then(res => res.ok ? res.json().then(datos => ({ estado: 'ok', datos })) : { estado: res.status === 404 ? 'no_disponible' : 'error', datos: null })
+                    .catch(() => ({ estado: 'error', datos: null }));
+            },
+            /** Baja el Excel (la sesion va en la cabecera: un enlace comun no alcanza). → true si bajo */
+            bajarCalidad() {
+                return G.fetch(origenServidor() + API_CALIDAD + '.xlsx', { headers: cabeceras(), cache: 'no-store' })
+                    .then(res => {
+                        if (!res.ok) return false;
+                        const m = /filename="?([^";]+)"?/i.exec((res.headers && res.headers.get('Content-Disposition')) || '');
+                        return res.blob().then(b => {
+                            const url = G.URL.createObjectURL(b), a = G.document.createElement('a');
+                            a.href = url; a.download = m ? m[1] : 'calidad-gps.xlsx';
+                            G.document.body.appendChild(a); a.click(); a.remove();
+                            setTimeout(() => G.URL.revokeObjectURL(url), 10000);
+                            return true;
+                        });
+                    })
+                    .catch(() => false);
             },
         };
     }
@@ -944,6 +1072,8 @@
             pestana: 'repartos',
             conexion: { estado: 'cargando', desde: 0 },
             novedades: [],
+            alertas: { estado: 'cargando', lista: [] },         // 'cargando' | 'ok' | 'no_disponible' | 'error'
+            calidad: { estado: 'cargando', datos: null },       // + 'error'
             rastro: [],
             pared: !!(op && op.pared), ayuda: false, leyenda: ley === '1',   // arranca cerrada: tapaba el mapa
             tamano: 'g',
@@ -986,6 +1116,11 @@
 
     function edadPos(u) { return (u && u._tPos != null) ? Math.max(0, (ahora() - u._tPos) / 1000) : null; }
     function edadSenal(u) { return (u && u._tSenal != null) ? Math.max(0, (ahora() - u._tSenal) / 1000) : null; }
+    /** Edad del ultimo dato: punto o latido, lo mas nuevo. Sin `salud`, la del ultimo punto. */
+    function edadDato(u) {
+        if (!u || !u.salud) return edadPos(u);
+        return u._tDato != null ? Math.max(0, (ahora() - u._tDato) / 1000) : null;
+    }
 
     function prepararUnidad(u, esSinViaje, ahoraMs) {
         u._ci = indiceDeColor(esSinViaje ? (u.etiqueta || u.clave) : u.reparto);
@@ -999,6 +1134,8 @@
         const t = ahoraMs != null ? ahoraMs : ahora();
         if (esSinViaje || u._sinViaje) {
             u._sinViaje = true;
+            u._fr = null;
+            u._nivel = 'no_aplica';
             const sit = u.situacion || {};
             u._ev = { codigo: 'sin_viaje', tono: 'neutro', texto: 'Sin viaje · ' + (sit.texto || 'sin ubicación') };
             u._avisos = [];
@@ -1010,6 +1147,10 @@
                 if (isFinite(ti) && isFinite(t)) eS = Math.max(0, (t - ti) / 1000);
             }
             const md = minDetenidoEn(u, t);
+            // Si se corto la conexion con el servidor no se culpa a los celulares: la escala queda en lo ultimo que se supo
+            const tF = (estado.conexion.estado !== 'ok' && estado.datosDe != null) ? Math.min(t, estado.datosDe) : t;
+            u._fr = saludVisible(u, u._tDato != null ? Math.max(0, (tF - u._tDato) / 1000) : null, md);
+            u._nivel = nivelVisible(u);
             u._ev = estadoVisible(u, eS, md);
             u._avisos = avisosDe(u, md, eS);
         }
@@ -1080,6 +1221,12 @@
                 let tS = (sd != null) ? t - num(sd, 0) * 1000 : (u.posicion ? u._tPos : null);
                 if (p && p._tSenal != null && (tS == null || p._tSenal > tS)) tS = p._tSenal;
                 u._tSenal = tS;
+                if (u.salud) {
+                    const dh = u.salud.datoHaceSeg;
+                    let tD = dh != null ? t - num(dh, 0) * 1000 : null;
+                    if (p && p._tDato != null && (tD == null || p._tDato > tD)) tD = p._tDato;
+                    u._tDato = tD;
+                }
                 if (p) { u._tAviso = p._tAviso; u._ultHora = p._ultHora; }
             }
         }
@@ -1155,6 +1302,7 @@
         u._ultHora = ms(a.hora);
         u._tSenal = t - edad * 1000;
         if (u.senal) u.senal.sinDatosSeg = edad;
+        if (u.salud) { u._tDato = Math.max(u._tDato || 0, u._tSenal); u._puntoNuevo = edad <= AL_DIA_SEG; }
         if (a.mostrable) {
             const p = u.posicion || {};
             u.posicion = {
@@ -1202,6 +1350,35 @@
         const h = hechoDeParada(r.unidad, r.parada, r.ahora, ahora());
         if (h) agregarNovedades([h], true);
         if (S.fuente) S.fuente.pedirYa(500);
+    }
+
+    const RANGO_PRIORIDAD = { alta: 0, media: 1, baja: 2 };
+    /** Alta primero; dentro, la mas vieja primero. */
+    function ordenarAlertas(lista) {
+        const rango = a => (RANGO_PRIORIDAD[a.prioridad] == null ? 1 : RANGO_PRIORIDAD[a.prioridad]);
+        return arr(lista).filter(a => a && a.id).sort((a, b) => (rango(a) - rango(b)) || (num(ms(a.desde), 0) - num(ms(b.desde), 0)));
+    }
+    /** null = este servidor no tiene alertas. fallo = no se pudieron pedir: queda la lista que habia, con el aviso. */
+    function alAlertas(r, fallo) {
+        if (!estado) return;
+        const antes = estado.alertas.estado;
+        if (fallo) { if (antes === 'error') return; estado.alertas = { estado: 'error', lista: estado.alertas.lista }; emitir('alertas'); return; }
+        if (!r) { if (antes === 'no_disponible') return; estado.alertas = { estado: 'no_disponible', lista: [] }; }
+        else estado.alertas = { estado: 'ok', lista: ordenarAlertas(r.alertas) };
+        emitir('alertas');
+    }
+
+    function traerCalidad() {
+        const f = S.fuente, e = estado;
+        const poner = r => {
+            if (!estado || estado !== e) return;
+            // si falla un refresco, queda lo ultimo que se vio
+            if (r.estado === 'error' && e.calidad.datos) return;
+            e.calidad = { estado: r.estado, datos: r.datos || null };
+            emitir('calidad');
+        };
+        if (!f || typeof f.pedirCalidad !== 'function') { poner({ estado: 'no_disponible' }); return; }
+        f.pedirCalidad().then(r => poner(r && r.datos && Array.isArray(r.datos.celulares) ? r : { estado: (r && r.estado !== 'ok' && r.estado) || 'error' }));
     }
 
     function alConexion(e, info) {
@@ -1305,6 +1482,7 @@
     /** Esc: deshace un paso (ayuda → tarjeta de parada → buscador → seguir → elegido → pared). */
     function unPasoAtras() {
         if (estado.ayuda) { T.fijarAyuda(false); return true; }
+        if (estado.pestana === 'celulares') { T.fijarPestana('repartos'); return true; }
         if (estado.paradaAbierta != null) { T.cerrarParada(); return true; }
         if (estado.filtro.texto) { T.fijarFiltro({ texto: '' }); return true; }
         if (estado.siguiendo) { T.seguir(false, 'tecla'); return true; }
@@ -1389,6 +1567,7 @@
             const r = agregarAlRastro(estado.rastro, null, t, estado.reglas);
             if (r.length !== estado.rastro.length) { estado.rastro = r; emitir('rastro'); }
         }
+        if (estado.pestana === 'celulares' && S.tics % CALIDAD_CADA_TICS === 0) traerCalidad();
         if (estado.pared) {                       // modo pared: solo, a los 60 s vuelve a la flota
             S.quietoTics++;
             if (S.quietoTics >= 60) {
@@ -1452,7 +1631,7 @@
         if (S.fuente) {
             S.fuenteActiva = true;
             try {
-                S.fuente.iniciar({ alDatos, alPosicion, alApp, alParada, alConexion });
+                S.fuente.iniciar({ alDatos, alPosicion, alApp, alParada, alConexion, alAlertas });
             } catch (e) {
                 console.error('[R14Torre] la fuente no arranco', e);
                 alConexion('error');
@@ -1503,6 +1682,7 @@
         ahora,
         edadPos,
         edadSenal,
+        edadDato,
         unidad: buscarUnidad,
         viajeEnFoco: viajeEnFocoDe,
         parada: buscarParada,
@@ -1689,9 +1869,23 @@
             emitir('capas', { nombre, valor: v });
         },
         fijarPestana(nombre) {
-            if (!estado || ['repartos', 'novedades', 'mapa'].indexOf(nombre) < 0 || estado.pestana === nombre) return;
+            if (!estado || ['repartos', 'novedades', 'celulares', 'mapa'].indexOf(nombre) < 0 || estado.pestana === nombre) return;
             estado.pestana = nombre;
             emitir('pestana', { pestana: nombre });
+            if (nombre === 'celulares') traerCalidad();
+        },
+        /** El Excel de la pestaña Celulares. */
+        bajarCalidad() {
+            const f = S.fuente;
+            if (estado && estado.demo) { T.avisar({ tono: 'neutro', texto: 'En la demostración no se baja el Excel.' }); return Promise.resolve(false); }
+            const p = f && typeof f.bajarCalidad === 'function' ? f.bajarCalidad() : Promise.resolve(false);
+            return p.then(si => { if (!si) T.avisar({ tono: 'aviso', texto: 'No se pudo bajar el Excel. Probá de nuevo en un rato.' }); return si; });
+        },
+        /** El recorrido completo de un reparto, en una pestaña nueva. */
+        abrirSuMapa(clave) {
+            const u = buscarUnidad(clave);
+            if (!u || !u.driverId) return;
+            try { G.open('/torre-reparto.html?chofer=' + encodeURIComponent(u.driverId) + (estado.demo ? '&demo=1' : ''), '_blank', 'noopener'); } catch (_) { /* nada */ }
         },
         fijarPared(si) {
             if (!estado) return;
@@ -1914,6 +2108,7 @@
             estadoVisible, avisosDe, contar, ordenar, coincide, filtrar, paradaEnFoco, aplicarStop,
             decidirMovimiento, hechosIniciales, hechosEntre, agregarAlRastro, distanciaM,
             textoDeMotivo, minutosTexto, viajeActualDe,
+            frescuraDe, saludVisible, nivelVisible, ordenarAlertas,
         },
     };
 })();

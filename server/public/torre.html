@@ -21,12 +21,12 @@
     <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.js"></script>
     <link href="https://api.mapbox.com/mapbox-gl-js/v3.7.0/mapbox-gl.css" rel="stylesheet">
-    <link rel="stylesheet" href="/css/r14-torre.css?v=20261214i">
-    <link rel="stylesheet" href="/css/r14-torre-mapa.css?v=20261214i">
-    <script src="/js/r14-torre.js?v=20261214i" defer></script>
-    <script src="/js/r14-torre-panel.js?v=20261214i" defer></script>
-    <script src="/js/r14-torre-mapa.js?v=20261214i" defer></script>
-    <script src="/js/r14-torre-demo.js?v=20261214i" defer></script>
+    <link rel="stylesheet" href="/css/r14-torre.css?v=20261225a">
+    <link rel="stylesheet" href="/css/r14-torre-mapa.css?v=20261225a">
+    <script src="/js/r14-torre.js?v=20261225a" defer></script>
+    <script src="/js/r14-torre-panel.js?v=20261225a" defer></script>
+    <script src="/js/r14-torre-mapa.js?v=20261225a" defer></script>
+    <script src="/js/r14-torre-demo.js?v=20261225a" defer></script>
     <style>
       /* Solo la página: el resto lo pintan r14-torre.css y r14-torre-mapa.css. Prefijo propio "tp-". */
       html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
@@ -164,6 +164,7 @@
           var t = numero('t');
           opciones.fuente = window.R14TorreDemo.crearFuente({
             flota: numero('flota', [25]),
+            salud: q.get('salud') !== '0',        // &salud=0: como un servidor viejo (sin salud, alertas ni calidad)
             velocidad: numero('velocidad', [1, 5, 20]),
             pausa: q.get('pausa') === '1',
             t: t == null ? undefined : Math.max(0, Math.min(179, t))

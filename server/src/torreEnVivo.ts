@@ -20,6 +20,11 @@ import { distanciaMetros } from './gpsLotes';
 import { DEPOSITO, RADIO_DEPOSITO_M } from './salidaReal';
 import { esCuentaDePrueba } from './reporteTorre';
 import { diaBuenosAires } from './guardasDeViaje';
+import { AL_DIA_SEG, ATRASADO_SEG, LeerTorre, RespuestaTorreR1, SaludCelularTorre } from './contratosTorre';
+import {
+    FilaEstadoCelular, Latido, UltimoPunto, actividadDeFila, latidoConfirmaQuieto, latidoDeFila,
+    ajustarSinLatido, leerEstados, saludDe, seMovioSinPuntos,
+} from './saludCelular';
 
 // ─────────────────────────── Constantes ───────────────────────────
 
@@ -153,6 +158,7 @@ export interface UnidadTorre {
     proxima: ProximaTorre | null;
     viajes: ViajeTorre[];
     rastro: { lat: number; lng: number; t: number }[];  // t en milisegundos, del mas viejo al mas nuevo
+    salud: SaludCelularTorre;       // como esta el celular y por que no reporta
 }
 export interface CelularSinViaje {
     clave: string;                  // 'd-' + deviceId
@@ -181,12 +187,16 @@ export interface RespuestaTorre {
         rastroMin: number;          // 6
         rastroEspacioM: number;     // 30
         rastroMax: number;          // 50
+        alDiaSeg: number;           // 120: dato fresco (punto o latido)
+        atrasadoSeg: number;        // 300: mas que esto, sin datos
     };
     resumen: {
         repartos: number; enViaje: number; sinIniciar: number; terminados: number;
         senal: { excelente: number; buena: number; debil: number; sin_senal: number; no_aplica: number };
         paradas: { total: number; hechas: number; faltan: number };
     };
+    /** Que tan nuevo es el dato de cada celular. Solo repartos en viaje. */
+    frescura: { al_dia: number; atrasado: number; sin_datos: number; pctAlDia: number | null };
     repartos: UnidadTorre[];
     celularesSinViaje: CelularSinViaje[];
     viajesSinCelular: ViajeSinCelular[];
@@ -225,6 +235,7 @@ export interface EntradaCalidad {
     precisionM: number | null; ritmoSeg: number | null; demoraSeg: number | null;
     puntosUltMin: number; cortes: number; intervaloSeg: number;
     finDelDia: Date | null;              // para "Terminó a las …"
+    latidoHaceSeg?: number | null;       // ultimo latido del celular; sin esto (app vieja) nada cambia
     delDia: { puntos: number; cortes: number; minSinDatos: number } | null;
 }
 
@@ -398,16 +409,21 @@ function posicionDe(p: PuntoVivo, anterior: PuntoVivo | null, ahora: Date): Posi
 
 // ─────────────────────────── Movimiento ───────────────────────────
 
-/** `recientes`: puntos de ese celular, del mas viejo al mas nuevo. `ultimo`: el de C2 si no hay recientes. */
-export function estadoDeMovimiento(recientes: PuntoVivo[], ultimo: PuntoVivo | null, ahora: Date): Movimiento {
+/** `recientes`: puntos de ese celular, del mas viejo al mas nuevo. `ultimo`: el de C2 si no hay recientes.
+ *  `latido`: el ultimo del celular. Callado el GPS, dice si el camion quedo parado o si siguio sin mandar puntos. */
+export function estadoDeMovimiento(recientes: PuntoVivo[], ultimo: PuntoVivo | null, ahora: Date, latido: Latido | null = null): Movimiento {
     const pts = recientes.length ? recientes : (ultimo ? [ultimo] : []);
     if (!pts.length) return { estado: 'sin_datos', venia: null, desde: null };
     const u = pts[pts.length - 1];
     const ant = pts.length > 1 ? pts[pts.length - 2] : null;
     const vRaw = velocidadDe(u, ant);
     const v = vRaw === null ? 0 : vRaw;          // sin dato de velocidad: se toma como quieto
-    const venia: 'andando' | 'quieto' = v < QUIETO_MS ? 'quieto' : 'andando';
+    let venia: 'andando' | 'quieto' = v < QUIETO_MS ? 'quieto' : 'andando';
     const edad = edadDelPunto(ahora, u.t, u.recibido);
+    if (edad > VIVO_SEG && latido) {
+        if (seMovioSinPuntos(latido, u)) venia = 'andando';
+        else if (latidoConfirmaQuieto(latido, u)) venia = 'quieto';
+    }
     let estado: EstadoMovimiento;
     if (edad <= VIVO_SEG) estado = v >= ANDANDO_MS ? 'en_movimiento' : 'detenido';
     else estado = venia === 'quieto' ? 'detenido' : 'sin_datos';
@@ -748,6 +764,7 @@ export function calidadDeSenal(e: EntradaCalidad): SenalTorre {
     const desde = e.movimiento.desde ? new Date(e.movimiento.desde) : null;
     const quietoMin = desde ? segEntre(desde, e.ahora) / 60 : sinDatos / 60;
     const app = e.appConectada;
+    const late = e.latidoHaceSeg !== null && e.latidoHaceSeg !== undefined && e.latidoHaceSeg <= ATRASADO_SEG;
 
     // 1
     if (e.estadoUnidad === 'terminado') {
@@ -759,6 +776,9 @@ export function calidadDeSenal(e: EntradaCalidad): SenalTorre {
         if (e.hayPuntosHoy && e.movimiento.venia === 'quieto' && app) {
             return fin('buena', 'detenido', 'Detenido hace ' + textoMinutos(quietoMin) + ' · la app está conectada');
         }
+        if (e.hayPuntosHoy && e.movimiento.venia === 'quieto' && late) {
+            return fin('buena', 'detenido', 'Detenido hace ' + textoMinutos(quietoMin) + ' · el celular responde');
+        }
         return fin('no_aplica', 'sin_arrancar', 'Todavía no arrancó');
     }
     // 3
@@ -768,6 +788,13 @@ export function calidadDeSenal(e: EntradaCalidad): SenalTorre {
                 + ' pero hoy no mandó ubicación: GPS apagado, permiso quitado o ahorro de batería');
         }
         return fin('sin_senal', 'nunca', 'Hoy no mandó ubicación');
+    }
+    // Quieto y el celular late: no esta sin señal por mas que el GPS no mande puntos
+    if (!enVivo && late && e.movimiento.venia === 'quieto') {
+        const n = nivelEnVivo(e);
+        const largo = quietoMin > DETENIDO_NORMAL_MIN;
+        const nivel: NivelSenal = largo || rangoDeNivel(n.nivel) < rangoDeNivel('buena') ? 'buena' : n.nivel;
+        return fin(nivel, largo ? 'detenido_largo' : 'detenido', 'Detenido hace ' + textoMinutos(quietoMin) + ' · el celular responde');
     }
     // 4
     if (e.ultimaMarca && e.ultimaSenal && segEntre(e.ultimaSenal, e.ultimaMarca) > SIN_GPS_TRAS_MARCA_MIN * 60) {
@@ -943,7 +970,8 @@ export function armarEnVivo(entrada: {
     conectados: string[];
     cortesDelDia: Record<number, { puntos: number; cortes: number; seg: number }> | null;
     gps: { intervaloMs: number; distanciaM: number };
-}, ahora: Date): RespuestaTorre {
+    estados?: FilaEstadoCelular[];      // EstadoCelular de los celulares del dia
+}, ahora: Date): RespuestaTorreR1 {
     const intervaloSeg = Math.max(1, Number(entrada.gps && entrada.gps.intervaloMs) || 5000) / 1000;
     const distanciaM = Number(entrada.gps && entrada.gps.distanciaM);
     const conectados = new Set<string>((entrada.conectados || []).map((x) => String(x)));
@@ -1026,6 +1054,17 @@ export function armarEnVivo(entrada: {
     const ultimoPorChofer = new Map<string, any>();
     for (const f of entrada.ultimos || []) if (f && f.driverId) ultimoPorChofer.set(String(f.driverId), f);
 
+    // Estado de cada celular, por celular y por chofer
+    const estadoPorCelular = new Map<string, FilaEstadoCelular>();
+    const estadosPorChofer = new Map<string, FilaEstadoCelular[]>();
+    for (const f of entrada.estados || []) {
+        if (!f || !f.deviceId) continue;
+        estadoPorCelular.set(f.deviceId, f);
+        if (!f.driverId) continue;
+        const l = estadosPorChofer.get(f.driverId);
+        if (l) l.push(f); else estadosPorChofer.set(f.driverId, [f]);
+    }
+
     // 4. Las unidades
     const repartos: UnidadTorre[] = [];
     for (const driverId of choferes) {
@@ -1088,7 +1127,24 @@ export function armarEnVivo(entrada: {
         const posicion = ultP ? posicionDe(ultP, antP, ahora) : null;
         // Si C2 es mas nuevo que lo reciente (no deberia pasar), se suma al final
         const ptsMov = mostrables.length && ultP && ultP !== mostrables[mostrables.length - 1] ? mostrables.concat([ultP]) : mostrables;
-        const movimiento = estadoDeMovimiento(ptsMov, ultP, ahora);
+        // El estado del celular que manda los puntos. Si esta callado y el chofer
+        // tiene otro con novedades mas nuevas (cambio de telefono), vale ese.
+        let filaEstado: FilaEstadoCelular | null = (device && estadoPorCelular.get(device)) || null;
+        let ultActividad = Math.max(ultimaSenal ? ultimaSenal.getTime() : 0, filaEstado ? actividadDeFila(filaEstado) : 0);
+        if (ahora.getTime() - ultActividad > ATRASADO_SEG * 1000) {
+            for (const f of estadosPorChofer.get(driverId) || []) {
+                const a = actividadDeFila(f);
+                if (a > ultActividad) { ultActividad = a; filaEstado = f; }
+            }
+        }
+        const latido = latidoDeFila(filaEstado, ahora);
+        const movimiento = estadoDeMovimiento(ptsMov, ultP, ahora, latido);
+        const refPunto = ultP || masNuevo;
+        const ultimoPunto: UltimoPunto | null = ultimaSenal
+            ? { lat: refPunto ? refPunto.lat : null, lng: refPunto ? refPunto.lng : null,
+                t: refPunto ? refPunto.t : ultimaSenal, haceSeg: sinDatosSeg }
+            : null;
+        const salud = saludDe(filaEstado, ultimoPunto, movimiento, ahora);
 
         // Ultima parada marcada hoy y fin del dia
         let ultimaMarca: Date | null = null, finDelDia: Date | null = null;
@@ -1125,7 +1181,7 @@ export function armarEnVivo(entrada: {
             ultimaMarca, ultimaSenal,
             precisionM, ritmoSeg: med.ritmoSeg, demoraSeg,
             puntosUltMin: med.puntosUltMin, cortes: contarCortes(todos), intervaloSeg,
-            finDelDia, delDia,
+            finDelDia, delDia, latidoHaceSeg: salud.latidoHaceSeg,
         });
         const situacion = situacionDe({ estado, fin: finDelDia, posicion, movimiento, viaje: actual }, ahora);
 
@@ -1170,6 +1226,7 @@ export function armarEnVivo(entrada: {
             proxima,
             viajes,
             rastro: ralearRastro(todos),
+            salud: estado === 'en_viaje' ? ajustarSinLatido(salud, senal.nivel, movimiento, ahora) : salud,
         });
     }
     repartos.sort(ordenRepartos);
@@ -1211,7 +1268,9 @@ export function armarEnVivo(entrada: {
         senal: { excelente: 0, buena: 0, debil: 0, sin_senal: 0, no_aplica: 0 },
         paradas: { total: 0, hechas: 0, faltan: 0 },
     };
+    const frescura = { al_dia: 0, atrasado: 0, sin_datos: 0, pctAlDia: null as number | null };    // solo en viaje
     for (const u of repartos) {
+        if (u.estado === 'en_viaje') frescura[u.salud.frescura]++;
         if (u.estado === 'en_viaje') resumen.enViaje++;
         else if (u.estado === 'terminado') resumen.terminados++;
         else resumen.sinIniciar++;
@@ -1223,6 +1282,8 @@ export function armarEnVivo(entrada: {
         }
     }
 
+    if (resumen.enViaje) frescura.pctAlDia = Math.round((frescura.al_dia * 100) / resumen.enViaje);
+
     return {
         version: 1,
         servidorAhora: ahora.toISOString(),
@@ -1233,8 +1294,10 @@ export function armarEnVivo(entrada: {
             radioParadaM: RADIO_PARADA_M, vivoSeg: VIVO_SEG, demoradoSeg: DEMORADO_SEG,
             quietoM: QUIETO_M, saltoM: SALTO_M,
             rastroMin: RASTRO_MIN, rastroEspacioM: RASTRO_ESPACIO_M, rastroMax: RASTRO_MAX,
+            alDiaSeg: AL_DIA_SEG, atrasadoSeg: ATRASADO_SEG,
         },
         resumen,
+        frescura,
         repartos,
         celularesSinViaje,
         viajesSinCelular,
@@ -1249,7 +1312,7 @@ export async function consultarEnVivo(deps: {
     leerConfigGps: () => Promise<{ intervaloMs: number; distanciaM: number }>;
     cortesDeGps: (routeIds: number[]) => Promise<CortesDelDia>;
     conectados: () => string[];
-}, ahora: Date): Promise<RespuestaTorre> {
+}, ahora: Date): Promise<RespuestaTorreR1> {
     const prisma = deps.prisma;
     const ymd = diaBuenosAires(ahora);
     const dia = { start: new Date(ymd + 'T00:00:00.000Z'), end: new Date(ymd + 'T23:59:59.999Z') };
@@ -1346,7 +1409,12 @@ export async function consultarEnVivo(deps: {
     const idsCortes: number[] = [];
     for (const r of rutasL) if (r && r.actualStartTime && r.driverId) idsCortes.push(Number(r.id));
 
-    const [usuariosExtra, cortesDelDia] = await Promise.all([
+    // Los celulares del dia de los choferes con ruta (y los que esos choferes tengan a su nombre)
+    const celulares = new Set<string>();
+    for (const f of (Array.isArray(ultimos) ? ultimos : []) as any[]) if (f && f.deviceId) celulares.add(String(f.deviceId));
+    for (const f of recientesL) if (f && f.deviceId) celulares.add(String(f.deviceId));
+
+    const [usuariosExtra, cortesDelDia, estados] = await Promise.all([
         extra.length
             ? prisma.user.findMany({ where: { id: { in: extra } }, select: { id: true, username: true, fullName: true } })
             : Promise.resolve([]),
@@ -1354,6 +1422,8 @@ export async function consultarEnVivo(deps: {
             ? (idsCortes.length ? deps.cortesDeGps(idsCortes) : Promise.resolve({} as CortesDelDia))
                 .then((x) => x || {}, () => null)
             : Promise.resolve(null),
+        // Si falla (o la tabla todavia no esta) la Torre sale igual, sin el estado
+        leerEstados(prisma, Array.from(celulares), Array.from(conRuta)),
     ]);
 
     return armarEnVivo({
@@ -1365,6 +1435,7 @@ export async function consultarEnVivo(deps: {
         conectados: deps.conectados(),
         cortesDelDia,
         gps: { intervaloMs: Number(gps && gps.intervaloMs) || 5000, distanciaM: Number(gps && gps.distanciaM) || 0 },
+        estados,
     }, ahora);
 }
 
@@ -1388,13 +1459,13 @@ export function registrarRutasTorre(app: any, deps: {
     leerConfigGps: () => Promise<{ intervaloMs: number; distanciaM: number }>;
     cortesDeGps: (routeIds: number[]) => Promise<Record<number, { puntos: number; cortes: number; seg: number }>>;
     verificarToken: (token: string) => Promise<{ userId: string; role: string } | null>;
-}): void {
+}): { leerTorre: LeerTorre } {
     const presencia = crearPresenciaApp();
 
     // Guardado de 2 s y un solo armado a la vez
-    let guardado: { hecho: number; datos: RespuestaTorre } | null = null;
-    let enCurso: Promise<RespuestaTorre> | null = null;
-    const obtener = (maxEdadMs: number): Promise<RespuestaTorre> => {
+    let guardado: { hecho: number; datos: RespuestaTorreR1 } | null = null;
+    let enCurso: Promise<RespuestaTorreR1> | null = null;
+    const obtener = (maxEdadMs: number): Promise<RespuestaTorreR1> => {
         if (guardado && Date.now() - guardado.hecho <= maxEdadMs) return Promise.resolve(guardado.datos);
         if (enCurso) return enCurso;
         const inicio = Date.now();
@@ -1426,7 +1497,10 @@ export function registrarRutasTorre(app: any, deps: {
         }
     });
 
-    if (!deps.io || typeof deps.io.on !== 'function') return;
+    /** Para otros modulos (alertas, reparto): la misma Torre ya armada, con su guardado de 2 s. */
+    const leerTorre: LeerTorre = () => obtener(GUARDADO_MS);
+
+    if (!deps.io || typeof deps.io.on !== 'function') return { leerTorre };
     const avisarApp = (driverId: string, conectada: boolean) => {
         const aviso: AvisoApp = { driverId, conectada, en: new Date().toISOString() };
         deps.io.to('torre3d').emit('torre:app', aviso);
@@ -1464,4 +1538,5 @@ export function registrarRutasTorre(app: any, deps: {
             for (const id of presencia.salirDeTodo(socket.id)) avisarApp(id, false);
         });
     });
+    return { leerTorre };
 }

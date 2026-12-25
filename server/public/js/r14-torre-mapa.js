@@ -444,7 +444,7 @@
                 filter: ['==', ['get', 'clave'], ''],
                 paint: Object.assign({
                     'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 14, 5, 17, 8],
-                    'circle-color': ['match', ['get', 'est'], 'entregada', '#047857', 'no_entregada', '#be123c', '#ffffff'],
+                    'circle-color': ['match', ['get', 'est'], 'entregada', '#64748b', 'no_entregada', '#be123c', '#ffffff'],
                     'circle-stroke-color': ['match', ['get', 'est'], 'entregada', '#ffffff', 'no_entregada', '#ffffff', 'pospuesta', '#b45309', COLOR_DE_REPARTO],
                     'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 14, 2],
                     'circle-opacity': 0.9,
@@ -457,6 +457,9 @@
         function punto(lng, lat, props) { return { type: 'Feature', geometry: { type: 'Point', coordinates: [lng, lat] }, properties: props }; }
         function coleccion(fs) { return { type: 'FeatureCollection', features: fs }; }
 
+        /** El nivel que decide el nucleo (la escala nueva, si el servidor la manda). */
+        function nivelDe(u) { return u._nivel || (u.senal && u.senal.nivel) || 'no_aplica'; }
+
         function datosPiso() {
             const e = E();
             const fs = [];
@@ -468,9 +471,9 @@
                 const acc = num(s.precisionM, num(u.posicion && u.posicion.precisionM, NaN));
                 const props = {
                     clave, ci: num(u._ci, 0),
-                    debil: s.nivel === 'debil' ? 1 : 0,
+                    debil: nivelDe(u) === 'debil' ? 1 : 0,
                     sel: clave === e.elegido ? 1 : 0,
-                    ver: (s.nivel === 'sin_senal' || u._sinViaje) ? 0 : 1,
+                    ver: (nivelDe(u) === 'sin_senal' || u._sinViaje) ? 0 : 1,
                 };
                 if (isFinite(acc) && acc > 0) props.acc = acc;
                 fs.push(punto(m.dib.lng, m.dib.lat, props));
@@ -644,8 +647,8 @@
         const LEYENDA = [
             ['pin', 'Celular del reparto y paradas hechas'],
             ['flecha', 'En movimiento (la flecha dice hacia dónde)'],
-            ['debil', 'Señal débil'],
-            ['sinsenal', 'Sin señal'],
+            ['debil', 'Atrasado o señal débil'],
+            ['sinsenal', 'Sin datos (más de 5 minutos)'],
             ['pendiente', 'Parada pendiente'],
             ['sigue', 'La que sigue'],
             ['hechas', 'Entregada / No entregada'],
@@ -760,8 +763,10 @@
         /** Lo que dice el cartel del alfiler (Doc 02 §3.5 y §7.3). */
         function cartelDe(u, ev) {
             const sit = u.situacion || {};
-            const s = u.senal || {};
             const cod = ev.codigo;
+            const f = u._fr && u._fr.enViaje ? u._fr : null;
+            if (f && f.frescura !== 'al_dia') return f.texto.charAt(0).toLowerCase() + f.texto.slice(1);
+            if (f && f.grave) return u._ev.texto.split(' · ')[0];
             if (cod === 'sin_senal') return 'sin señal ' + T.texto.minutos(num(T.edadSenal(u), 0));
             if (cod === 'gps_apagado') return 'sin señal ' + T.texto.minutos(num(T.edadSenal(u), 0));
             if (cod === 'en_parada') {
@@ -777,7 +782,7 @@
                 const seg = minutosDesde(sit.desde || (u.movimiento && u.movimiento.desde));
                 return 'detenido' + (seg != null ? ' ' + T.texto.minutos(seg) : '');
             }
-            if (s.nivel === 'debil') return 'señal débil';
+            if (nivelDe(u) === 'debil') return 'señal débil';
             return '';
         }
         function cartelAlPasar(u, ev) {
@@ -793,12 +798,14 @@
             const e = E();
             const ev = u._ev || { codigo: 'quieto', texto: '' };
             const sel = e.elegido === u.clave;
-            const s = u.senal || {};
             const v = u._sinViaje ? null : viajeActual(u);
             const conViaje = !!(v && v.estado === 'en_curso');
             const c = v ? v.conteo || {} : {};
             ponerAttr(m.el, 'data-estado', ev.codigo);
-            ponerAttr(m.el, 'data-senal', u._sinViaje ? 'no_aplica' : (s.nivel || 'no_aplica'));
+            ponerAttr(m.el, 'data-senal', u._sinViaje ? 'no_aplica' : nivelDe(u));
+            const f = u._fr && u._fr.enViaje ? u._fr : null;
+            const fresco = !f ? null : (f.frescura === 'al_dia' && f.grave ? 'atrasado' : f.frescura);     // vivo pero sin GPS: la posición no es de ahora
+            ponerAttr(m.el, 'data-fresco', fresco);
             ponerAttr(m.el, 'data-anda', (u.movimiento && u.movimiento.estado === 'en_movimiento' && ev.codigo === 'andando') ? '1' : null);
             ponerClase(m.el, 'r14t-cel-elegido', sel);
             ponerClase(m.el, 'r14t-tenue', !!e.elegido && !sel && e.previa !== u.clave);
@@ -816,7 +823,9 @@
             if (!icoCab) oculto(m.ico, true);
             // marca: que esta haciendo
             let marca = '', marcaTexto = '';
-            if (ev.codigo === 'detenido') marca = 'pause';
+            if (fresco === 'sin_datos') marcaTexto = '!';
+            else if (fresco === 'atrasado') marca = 'clock';
+            else if (ev.codigo === 'detenido') marca = 'pause';
             else if (ev.codigo === 'en_parada') { const p = nombreParada(u, (u.situacion || {}).paradaId); marcaTexto = p ? String(p.orden) : '•'; }
             else if (ev.codigo === 'parece_parada') marcaTexto = '?';
             else if (ev.codigo === 'gps_apagado') marca = 'map-pin-off';
@@ -824,7 +833,7 @@
             if (marca !== m.icoMarca) { m.icoMarca = marca; m.marca.innerHTML = marca ? T.icono(marca, 10) : ''; }
             if (!marca) ponerTexto(m.marca, marcaTexto);
             oculto(m.marca, !marca && !marcaTexto);
-            ponerAttr(m.marca, 'data-tipo', ev.codigo);
+            ponerAttr(m.marca, 'data-tipo', fresco && fresco !== 'al_dia' ? fresco : ev.codigo);
             // cartel
             let cartel = cartelDe(u, ev);
             if (sel) cartel = [u.chofer || u.etiqueta || '', cartel].filter(Boolean).join(' · ');
@@ -1160,15 +1169,17 @@
             const s = u.senal || {};
             const p = u.posicion || {};
             const partes = [];
-            if (s.texto && s.texto !== '—') partes.push('Señal ' + String(s.texto).toLowerCase());
-            const eS = T.edadSenal(u);
+            const f = u._fr && u._fr.enViaje ? u._fr : null;
+            if (f) partes.push(f.texto);
+            else if (s.texto && s.texto !== '—') partes.push('Señal ' + String(s.texto).toLowerCase());
+            const eS = f && f.frescura !== 'al_dia' ? null : T.edadDato(u);
             if (eS != null) partes.push(T.texto.hace(eS));
             if (p.precisionM != null) partes.push('± ' + Math.round(p.precisionM) + ' m');
             if (p.velocidadKmh != null && u.movimiento && u.movimiento.estado === 'en_movimiento') partes.push(Math.round(p.velocidadKmh) + ' km/h');
             const v = viajeActual(u);
             const c = v ? v.conteo || {} : null;
             const avance = c ? (num(c.hechas, 0) + ' de ' + num(c.total, 0) + ' · faltan ' + num(c.faltan, 0)) : '';
-            return [titulo, sit, partes.join(' · '), avance];
+            return [titulo, sit, partes.join(' · '), f ? f.detalle : '', avance];
         }
         function mostrarTipCel(clave) {
             const u = T.unidad(clave);

@@ -774,3 +774,64 @@ model AsistentePropuesta {
   @@index([sesionId])
   @@index([estado])
 }
+
+/// Ultimo estado que informo cada celular: permisos, GPS, pantalla, version.
+/// Una fila por celular (deviceId). La pisa cada lote de puntos y cada latido.
+/// Con esto la Torre dice POR QUE un celular no reporta. Ver src/contratosTorre.ts.
+model EstadoCelular {
+  deviceId          String    @id
+  driverId          String? // User.id del chofer
+  deviceLabel       String?
+  permiso           String? // 'siempre' | 'en_uso' | 'no'
+  ubicacionPrendida Boolean?
+  gpsCorriendo      Boolean?
+  enPantalla        Boolean?
+  preparado         Boolean? // el chofer termino "Preparar el celular"
+  appVersion        String?
+  bateria           Int? // 0-100 (llega con el APK nuevo)
+  cargando          Boolean?
+  ahorroBateria     Boolean?
+  optimizada        Boolean?
+  /// Ultima vez que el celular informo su estado (false/null = app vieja, nunca informo)
+  informadoEn       DateTime?
+  /// Ultimo latido: el celular esta vivo aunque no se mueva
+  latidoEn          DateTime?
+  latidoLat         Float?
+  latidoLng         Float?
+  latidoPrecisionM  Float?
+  /// Ultimo punto GPS bueno guardado en DeviceLocation
+  ultimoPuntoEn     DateTime?
+  /// Ultima vez que el servidor le mando la orden de reiniciar el GPS
+  reinicioPedidoEn  DateTime?
+  actualizadoEn     DateTime  @updatedAt
+
+  @@index([driverId])
+}
+
+/// Resumen de la calidad del GPS de un chofer en un dia de reparto.
+/// Lo arma solo el proceso diario (src/calidadGps.ts) y queda para siempre:
+/// DeviceLocation se limpia a los 60 dias, esto no.
+model CalidadGpsDia {
+  id             Int      @id @default(autoincrement())
+  dia            String // 'AAAA-MM-DD' de Buenos Aires
+  driverId       String
+  usuarioApp     String? // R8, R18...
+  chofer         String?
+  reparto        String?
+  deviceId       String?
+  appVersion     String?
+  minEnViaje     Int      @default(0) // minutos entre el inicio y el fin del viaje
+  minAndando     Int      @default(0) // minutos en que el camion se movia
+  minSinGps      Int      @default(0) // minutos andando sin GPS
+  pctConGps      Float? // 0-100: de lo andado, cuanto tuvo GPS
+  cortes         Int      @default(0) // huecos de mas de 5 min andando
+  puntos         Int      @default(0)
+  causaPrincipal String?
+  detalle        String? // JSON: los cortes mas largos
+  cerrado        Boolean  @default(false) // true = dia terminado, numero definitivo
+  creadoEn       DateTime @default(now())
+  actualizadoEn  DateTime @updatedAt
+
+  @@unique([dia, driverId])
+  @@index([dia])
+}

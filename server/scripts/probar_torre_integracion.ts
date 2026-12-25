@@ -133,7 +133,7 @@ const Demo = G.R14TorreDemo;
 titulo('1. Servidor <-> demo: mismos nombres de campos');
 let servidor: RespuestaTorre | null = null;
 try { servidor = armarEnVivo(entrada(), ahora); } catch (e: any) { esperar('armarEnVivo no tira error', false, e && e.message); }
-const demo0 = Demo.escenarioEn(0);
+const demo0 = Demo.escenarioEn(0, { salud: true });   // el servidor ya manda salud y frescura
 
 function esObjeto(x: any): boolean { return !!x && typeof x === 'object' && !Array.isArray(x); }
 /** Union de las claves de todos los objetos de una lista (los null no cuentan). */

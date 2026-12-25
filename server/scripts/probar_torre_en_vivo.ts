@@ -515,7 +515,7 @@ let respEjemplo: RespuestaTorre;
     esperar('   delDia en null si no hay cortes del día', armarEnVivo(e3, ahora).repartos.every((u) => u.senal.delDia === null));
     esperar('   deposito y reglas en la respuesta', r.deposito.lat === DEPOSITO.lat && r.deposito.lng === DEPOSITO.lng && r.deposito.radioM === 300
         && r.reglas.radioParadaM === 150 && r.reglas.vivoSeg === 20 && r.reglas.demoradoSeg === 90 && r.reglas.quietoM === 15 && r.reglas.saltoM === 300
-        && r.reglas.rastroMin === 6 && r.reglas.rastroEspacioM === 30 && r.reglas.rastroMax === 50 && r.version === 1
+        && r.reglas.rastroMin === 6 && r.reglas.rastroEspacioM === 30 && r.reglas.rastroMax === 50 && r.reglas.alDiaSeg === 120 && r.reglas.atrasadoSeg === 300 && r.version === 1
         && r.gps.intervaloSeg === 2 && r.gps.distanciaM === 5 && r.servidorAhora === ahora.toISOString(), { deposito: r.deposito, reglas: r.reglas });
     esperar('   celular sin viaje en el depósito', r.celularesSinViaje.length === 1 && r.celularesSinViaje[0].clave === 'd-r14_zz91kq00aa'
         && r.celularesSinViaje[0].situacion.codigo === 'en_deposito' && r.celularesSinViaje[0].usuarioApp === 'reparto31'
@@ -771,8 +771,8 @@ async function probarEndpoint() {
         esperar('55b. rol CHOFER -> 403 con el texto', r403.status === 403 && r403.d && r403.d.error === 'Tu usuario no puede ver la Torre de Control.' && corridas === 0, r403);
         const [x, y] = await Promise.all([pedir('ofi'), pedir('ofi')]);
         esperar('55c. oficina -> 200, version 1, Cache-Control no-store', x.status === 200 && x.d.version === 1 && x.cache === 'no-store' && y.status === 200, { s: x.status, c: x.cache });
-        const forma = ['version', 'servidorAhora', 'dia', 'gps', 'deposito', 'reglas', 'resumen', 'repartos', 'celularesSinViaje', 'viajesSinCelular'];
-        esperar('   forma completa: las 10 claves de la raíz y 3 repartos', Object.keys(x.d).sort().join(',') === forma.slice().sort().join(',')
+        const forma = ['version', 'servidorAhora', 'dia', 'gps', 'deposito', 'reglas', 'resumen', 'frescura', 'repartos', 'celularesSinViaje', 'viajesSinCelular'];
+        esperar('   forma completa: las 11 claves de la raíz y 3 repartos', Object.keys(x.d).sort().join(',') === forma.slice().sort().join(',')
             && x.d.repartos.length === 3 && x.d.celularesSinViaje.length === 1 && x.d.viajesSinCelular.length === 3, Object.keys(x.d));
         const r6 = x.d.repartos[0];
         esperar('   la presencia del módulo llega a la respuesta (appConectada del R6)', r6.celular.appConectada === true && x.d.repartos[2].celular.appConectada === false);

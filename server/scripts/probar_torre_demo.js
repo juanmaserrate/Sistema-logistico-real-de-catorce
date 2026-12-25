@@ -19,7 +19,7 @@ function dormir(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 // ───────────────────────── Validador de la forma (5.2) ─────────────────────────
 
-function validar(r, donde) {
+function validar(r, donde, conSalud) {
     const errores = [];
     const err = (camino, que) => errores.push(donde + ' ' + camino + ': ' + que);
     const num = (v, c) => { if (typeof v !== 'number' || !isFinite(v)) err(c, 'no es número: ' + JSON.stringify(v)); };
@@ -116,10 +116,22 @@ function validar(r, donde) {
             num(s.delDia.puntos, c + '.delDia.puntos'); num(s.delDia.cortes, c + '.delDia.cortes'); num(s.delDia.minSinDatos, c + '.delDia.minSinDatos');
         }
     }
+    function salud(s, c) {
+        if (!obj(s, c)) return;
+        claves(s, ['causa', 'detalle', 'accion', 'frescura', 'texto', 'datoHaceSeg', 'puntoHaceSeg', 'latidoHaceSeg', 'late', 'informado',
+            'permiso', 'ubicacionPrendida', 'gpsCorriendo', 'enPantalla', 'appVersion', 'bateria', 'cargando'], c);
+        una(s.causa, ['ok', 'sin_informar', 'sin_permiso', 'ubicacion_apagada', 'sin_permiso_siempre', 'gps_cortado', 'no_responde'], c + '.causa');
+        una(s.frescura, ['al_dia', 'atrasado', 'sin_datos'], c + '.frescura');
+        str(s.detalle, c + '.detalle'); strN(s.accion, c + '.accion'); strN(s.appVersion, c + '.appVersion');
+        if (!/^(Al día|Detenido · al día|Atrasado .+|Sin datos (hoy|hace .+))$/.test(s.texto)) err(c + '.texto', s.texto);
+        numN(s.datoHaceSeg, c + '.datoHaceSeg'); numN(s.puntoHaceSeg, c + '.puntoHaceSeg'); numN(s.latidoHaceSeg, c + '.latidoHaceSeg');
+        bool(s.late, c + '.late'); bool(s.informado, c + '.informado');
+    }
     function unidad(u, c) {
         if (!obj(u, c)) return;
         claves(u, ['clave', 'driverId', 'reparto', 'chofer', 'usuarioApp', 'vehiculo', 'unidad', 'auxiliares', 'dePrueba',
-            'estado', 'celular', 'posicion', 'movimiento', 'situacion', 'senal', 'viajeActual', 'proxima', 'viajes', 'rastro'], c);
+            'estado', 'celular', 'posicion', 'movimiento', 'situacion', 'senal', 'viajeActual', 'proxima', 'viajes', 'rastro'].concat(conSalud ? ['salud'] : []), c);
+        if (conSalud) salud(u.salud, c + '.salud');
         str(u.clave, c + '.clave'); str(u.driverId, c + '.driverId');
         if (u.clave !== 'u-' + u.driverId) err(c + '.clave', "no es 'u-' + driverId");
         str(u.reparto, c + '.reparto'); str(u.chofer, c + '.chofer'); str(u.usuarioApp, c + '.usuarioApp');
@@ -161,14 +173,15 @@ function validar(r, donde) {
     }
 
     if (!obj(r, 'respuesta')) return errores;
-    claves(r, ['version', 'servidorAhora', 'dia', 'gps', 'deposito', 'reglas', 'resumen', 'repartos', 'celularesSinViaje', 'viajesSinCelular'], 'raíz');
+    claves(r, ['version', 'servidorAhora', 'dia', 'gps', 'deposito', 'reglas', 'resumen', 'repartos', 'celularesSinViaje', 'viajesSinCelular'].concat(conSalud ? ['frescura'] : []), 'raíz');
+    if (conSalud) claves(r.frescura, ['al_dia', 'atrasado', 'sin_datos', 'pctAlDia'], 'frescura');
     igual(r.version, 1, donde + ' version');
     isoF(r.servidorAhora, 'servidorAhora');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(r.dia)) err('dia', 'no es AAAA-MM-DD');
     if (obj(r.gps, 'gps')) { claves(r.gps, ['intervaloSeg', 'distanciaM'], 'gps'); num(r.gps.intervaloSeg, 'gps.intervaloSeg'); num(r.gps.distanciaM, 'gps.distanciaM'); }
     if (obj(r.deposito, 'deposito')) { claves(r.deposito, ['lat', 'lng', 'radioM'], 'deposito'); num(r.deposito.lat, 'deposito.lat'); num(r.deposito.lng, 'deposito.lng'); num(r.deposito.radioM, 'deposito.radioM'); }
     if (obj(r.reglas, 'reglas')) {
-        const k = ['radioParadaM', 'vivoSeg', 'demoradoSeg', 'quietoM', 'saltoM', 'rastroMin', 'rastroEspacioM', 'rastroMax'];
+        const k = ['radioParadaM', 'vivoSeg', 'demoradoSeg', 'quietoM', 'saltoM', 'rastroMin', 'rastroEspacioM', 'rastroMax'].concat(conSalud ? ['alDiaSeg', 'atrasadoSeg'] : []);
         claves(r.reglas, k, 'reglas'); k.forEach(x => num(r.reglas[x], 'reglas.' + x));
     }
     if (obj(r.resumen, 'resumen')) {
@@ -555,6 +568,87 @@ function pruebasPuras() {
     igual(repetidos, 0, 'ids de parada únicos');
 }
 
+// ───────────────────────── Ronda 1: salud, frescura, alertas y calidad ─────────────────────────
+
+function pruebasSalud() {
+    // sin pedirla, la respuesta es la de siempre (sirve de servidor viejo)
+    esperar(!('frescura' in D.escenarioEn(0)) && !('salud' in D.escenarioEn(0).repartos[0]), 'sin { salud } no trae nada nuevo');
+    let errores = [], malos = [];
+    const vistos = new Set(), causas = new Set();
+    for (const flota of [undefined, 25]) for (let t = 0; t <= 180; t += 5) {
+        const r = D.escenarioEn(t, { flota, salud: true });
+        errores = errores.concat(validar(r, 'salud t=' + t, true));
+        malos = textos([r, D.alertasEn(t, { flota })], 't=' + t, malos);
+        const viaje = r.repartos.filter(u => u.estado === 'en_viaje');
+        viaje.forEach(u => { vistos.add(u.salud.texto.replace(/ (hace )?\d.*$/, '')); causas.add(u.salud.causa); });
+        if (r.frescura.al_dia + r.frescura.atrasado + r.frescura.sin_datos !== viaje.length) errores.push('t=' + t + ': frescura no suma los repartos en viaje');
+        if (r.frescura.pctAlDia !== Math.round(100 * r.frescura.al_dia / viaje.length)) errores.push('t=' + t + ': pctAlDia');
+    }
+    esperar(errores.length === 0, 'salud: forma del contrato' + (errores.length ? ':\n  ' + errores.slice(0, 10).join('\n  ') : ''));
+    esperar(malos.length === 0, 'salud: ningún texto con undefined/null/NaN ' + malos.slice(0, 5).join(' | '));
+    igual(Array.from(vistos).sort().join(' / '), 'Al día / Atrasado / Detenido · al día / Sin datos / Sin datos hoy', 'salud: están los cuatro estados');
+    igual(causas.size, 7, 'salud: están las siete causas');
+
+    const r0 = D.escenarioEn(0, { salud: true }), s = rep => porReparto(r0, rep).salud;
+    igual(s('R26').texto, 'Detenido · al día', 'R26 estacionado con el celular vivo');
+    igual(s('R27').frescura, 'atrasado', 'R27 atrasado');
+    igual(s('R28').causa, 'gps_cortado', 'R28 vivo, con el GPS cortado');
+    igual(s('R15').causa + ' ' + s('R15').texto, 'no_responde Sin datos hace 12 min', 'R15 no responde');
+    igual(s('R9').causa, 'ubicacion_apagada', 'R9 ubicación apagada');
+    igual(s('R14').causa, 'sin_permiso', 'R14 sin permiso');
+    igual(s('R12').causa + ' ' + s('R12').frescura, 'sin_permiso_siempre al_dia', 'R12 aviso preventivo con datos al día');
+    igual(s('CDI').causa, 'sin_informar', 'CDI app vieja');
+    igual(porReparto(D.escenarioEn(75, { salud: true }), 'R15').salud.frescura, 'al_dia', 't=75 R15 volvió');
+
+    // los textos son los del contrato, letra por letra
+    const fs = require('fs'), path = require('path');
+    const contrato = fs.readFileSync(path.join(__dirname, '../src/contratosTorre.ts'), 'utf8');
+    const desde = contrato.indexOf('export function diagnosticoCelular'), cuerpo = contrato.slice(desde, contrato.indexOf('/** Lo que la Torre muestra', desde));
+    const demo = D.diagnosticoCelular.toString(), frases = cuerpo.match(/'[^'\n]{12,}'/g) || [];
+    esperar(frases.length >= 12 && frases.every(f => demo.indexOf(f) >= 0), 'diagnosticoCelular: mismos textos que el contrato (' + frases.length + ')');
+
+    const A = D.alertasEn(0).alertas;
+    igual(A.map(a => a.reparto + ' ' + a.prioridad).join(', '), 'R14 alta, R9 alta, R15 alta, R28 alta, R29 baja', 'alertas: alta primero y la más vieja primero');
+    esperar(A.every(a => a.titulo && a.detalle && a.accion && a.id === a.tipo + ':' + a.driverId), 'alertas: todas con título, causa y qué hacer');
+    const Q = D.calidadEn(0);
+    igual(Q.celulares.length, r0.repartos.length, 'calidad: una fila por celular');
+    esperar(Q.celulares.every((c, i) => !i || c.ult7.pctConGps >= Q.celulares[i - 1].ult7.pctConGps), 'calidad: los peores primero');
+    esperar(Q.celulares.every(c => c.dias.length === 7 && c.hoy === c.dias[0]), 'calidad: 7 días, el primero es hoy');
+}
+
+/** La cuenta que hace la pantalla con esos datos (funciones puras del núcleo). */
+function pruebasNucleo() {
+    require('../public/js/r14-torre.js');
+    const P = globalThis.R14Torre.puras;
+    igual([null, 0, 120, 121, 300, 301].map(P.frescuraDe).join(), 'sin_datos,al_dia,al_dia,atrasado,atrasado,sin_datos', 'escala de frescura');
+    const r = D.escenarioEn(0, { salud: true });
+    const ver = (rep, seg, cambios) => {
+        const u = Object.assign({}, porReparto(r, rep), cambios), md = u.situacion.desde ? (Date.parse(r.servidorAhora) - Date.parse(u.situacion.desde)) / 60000 : 0;
+        u._fr = P.saludVisible(u, seg === undefined ? u.salud.datoHaceSeg : seg, md);
+        return { f: u._fr, ev: P.estadoVisible(u, null, md), av: P.avisosDe(u, md), u };
+    };
+    igual(ver('R26').ev.texto, 'Detenido · al día (6 min)', 'R26 en la lista');
+    igual(ver('R26').ev.tono, 'neutro', 'R26 sin color');
+    const callado = (seg, nivel) => {
+        const b = porReparto(r, 'R26');
+        return ver('R26', seg, { salud: Object.assign({}, b.salud, { late: false, latidoHaceSeg: null }), senal: Object.assign({}, b.senal, { nivel }) });
+    };
+    igual(callado(420, 'buena').f.frescura + ' ' + callado(420, 'buena').ev.tono, 'al_dia neutro', 'parado y sin latido 7 min: al día, sin rojo');
+    igual(callado(1200, 'debil').f.frescura, 'atrasado', 'parado y sin latido 20 min con señal débil: atrasado');
+    igual(callado(3000, 'sin_senal').f.frescura, 'sin_datos', 'sin latido y sin señal: sin datos');
+    igual(ver('R26', 420).f.frescura, 'sin_datos', 'el que late y calló 7 min: sin datos');
+    igual(ver('R3', 400).ev.texto, 'Sin datos hace 6 min', 'la edad corre sola entre dos respuestas');
+    igual(ver('R3', 400).f.causa, 'no_responde', '… y la causa acompaña');
+    igual(ver('R15', 3, { _puntoNuevo: true }).f.texto + ver('R15', 3, { _puntoNuevo: true }).f.detalle, 'Al día', 'un punto nuevo borra «no responde»');
+    esperar(/^Atrasado 2 min/.test(ver('R27').ev.texto) && ver('R27').ev.tono === 'aviso', 'R27 en ámbar');
+    esperar(/^GPS cortado/.test(ver('R28').ev.texto) && ver('R28').ev.tono === 'aviso', 'R28: vivo pero sin GPS, en ámbar');
+    esperar(ver('R12').f.detalle && ver('R12').f.accion && ver('R12').ev.tono !== 'mal', 'R12: aviso preventivo en la ficha');
+    igual(ver('CDI').f.detalle, '', 'CDI: app vieja al día no molesta');
+    igual(ver('R26').f.detalle, '', 'R26: todo bien, sin recuadro');
+    igual(P.saludVisible(porReparto(D.escenarioEn(0), 'R3'), 3, 0), null, 'servidor viejo: vale lo de siempre');
+    igual(P.ordenarAlertas([{ id: 'a', prioridad: 'baja', desde: '2031-01-01T00:00:00Z' }, { id: 'b', prioridad: 'alta', desde: '2031-01-02T00:00:00Z' }, { id: 'c', prioridad: 'alta', desde: '2031-01-01T00:00:00Z' }]).map(a => a.id).join(), 'c,b,a', 'orden de las alertas');
+}
+
 // ───────────────────────── La fuente (tiempo real) ─────────────────────────
 
 function contador() {
@@ -646,6 +740,8 @@ async function pruebasFuente() {
 (async () => {
     try {
         pruebasPuras();
+        pruebasSalud();
+        pruebasNucleo();
         await pruebasFuente();
     } catch (e) {
         fallas++;
