@@ -46,6 +46,7 @@ import {
   getPendingLocationCount,
   pingServer,
   cargarConfigGps,
+  type ConfigGps,
 } from '../api';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import StopDeliveryModal from '../components/StopDeliveryModal';
@@ -54,14 +55,21 @@ import CratesModal from '../components/CratesModal';
 import { resumenPorTipo } from '../components/CajonesPorTipo';
 import IncidentModal from '../components/IncidentModal';
 import ReorderModal from '../components/ReorderModal';
+import PrepararCelular, { abrirAjusteBateria } from '../components/PrepararCelular';
 import {
   getOrCreateDeviceId,
   setActiveRouteId,
   clearSession,
 } from '../sessionStorage';
 import { BACKGROUND_LOCATION_TASK } from '../locationTask';
+import { ultimaEntregaGps } from '../gpsLote';
 import { decidirGpsAlAbrir } from '../gpsAuto';
 import { soltarTodo, ordenPendiente, marcarOrdenAplicada } from '../destrabar';
+import { ajustarLatido, apagarLatido, informarEstado } from '../latido';
+import {
+  CLAVE_FICHADO, CLAVE_REINICIO_APLICADO,
+  leerEstadoCelular, decidirArranque, hayQueReparar, ordenMasNueva, gpsMudo, metrosEntre,
+} from '../saludGps';
 import { API_BASE, STORAGE_KEYS } from '../config';
 import { colors, font, radius, spacing, shadow } from '../theme';
 
@@ -143,6 +151,14 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
   // «Destrabar»: lo usan el boton 🔧 y la orden de la oficina (socket o config)
   const [destrabando, setDestrabando] = useState(false);
   const destrabarRef = useRef<((origen: 'chofer' | 'oficina') => Promise<void>) | null>(null);
+  // «Preparar el celular»: para que se abrio (al quedar bien, sigue con eso)
+  const [prepararAbierto, setPrepararAbierto] = useState(false);
+  const prepararPara = useRef<'fichar' | 'auto' | null>(null);
+  const prepararCerrado = useRef(0);
+  const [telefonoOficina, setTelefonoOficina] = useState<string | null>(null);
+  // Orden de la oficina de reiniciar el GPS que llego por socket (hora ISO)
+  const reinicioPendiente = useRef<string | null>(null);
+  const aplicarReinicioRef = useRef<((cfg?: ConfigGps) => Promise<void>) | null>(null);
 
   const selected = useMemo(
     () => (selId != null ? routes.find((r) => r.id === selId) ?? null : null),
@@ -588,6 +604,13 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
           await destrabarRef.current?.('oficina');
         })();
       });
+      // REINICIAR EL GPS desde la Torre. Si la app esta guardada, espera a que
+      // el chofer la abra (ver aplicarReinicio).
+      socket.on('app:reiniciar-gps', (payload: any) => {
+        if (payload?.driverId !== session.id || typeof payload?.at !== 'string') return;
+        reinicioPendiente.current = payload.at;
+        void aplicarReinicioRef.current?.();
+      });
       // FORCE REFRESH desde la web admin: limpia el cache local y vuelve a pedir
       // todo fresco al server. Solo actua si el driverId del evento coincide con el
       // de esta sesion (o si el evento no trae driverId = es broadcast general).
@@ -640,7 +663,23 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
       // que seguir viendo «Fichar entrada» (es lo que marca la hora de inicio)
       const prendidoSolo = (await AsyncStorage.getItem(STORAGE_KEYS.gpsAutoIniciado).catch(() => null)) === '1';
       setTracking(on && !prendidoSolo);
+      if (on && !prendidoSolo) await AsyncStorage.setItem(CLAVE_FICHADO, marcaFichado()).catch(() => {});
     })();
+  }, []);
+
+  /** Si el GPS no esta entregando puntos, se avisa como esta el celular (al abrir, al
+   *  volver y cada minuto en pantalla): con la ubicacion apagada o sin permiso no
+   *  sale ningun lote, y la Torre no sabria por que falta. */
+  useEffect(() => {
+    const avisar = () => {
+      if (AppState.currentState !== 'active' || !deviceIdRef.current) return;
+      if (Date.now() - ultimaEntregaGps().cuando < 60000 && ultimaEntregaGps().lugar) return;
+      void informarEstado();
+    };
+    const primero = setTimeout(avisar, 3000);     // el id del celular se lee al abrir
+    const id = setInterval(avisar, 60000);
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') avisar(); });
+    return () => { clearTimeout(primero); clearInterval(id); sub.remove(); };
   }, []);
 
   /** Heartbeat de señal: cada 10s mide latencia al servidor y chequea la cola offline.
@@ -699,10 +738,39 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
   // mirado los viajes. Si tiene una ruta seleccionada, los pings GPS se asocian
   // a esa ruta para el mapa de Torre de Control. Si no, los pings se mandan sin
   // routeId (siguen sirviendo para ver al chofer en el mapa por su deviceLabel).
-  const startTracking = () => {
+  const startTracking = (sinPreparar = false) => {
     // Cualquier error que se escape tiene que verse: antes fallaba callado y
     // el chofer creia que la app "no lo dejaba fichar" (R18, 10/11/2026).
-    void doStartTracking().catch((e) => avisarGpsNoArranca(e));
+    fichandoRef.current = true;
+    void doStartTracking(sinPreparar).catch((e) => avisarGpsNoArranca(e)).finally(() => { fichandoRef.current = false; });
+  };
+  const fichandoRef = useRef(false);
+
+  /** Lo que se guarda en CLAVE_FICHADO: el dia y quien ficho. */
+  const marcaFichado = () => `${hoyLocal()}|${session.id}`;
+  const yaFichoSalidaHoy = async () =>
+    (await AsyncStorage.getItem(STORAGE_KEYS.gpsSalidaFichada).catch(() => null)) === hoyLocal();
+
+  /** Avisa al servidor la hora de inicio del viaje. Repetirlo no la cambia. */
+  const mandarInicio = (routeId: number | null) => {
+    if (routeId == null) return;
+    void patchRouteRecorrido(routeId, session.id, 'start')
+      .then((r) => { if (r?.queued) getPendingTotalCount().then(setPendingOffline).catch(() => {}); })
+      .catch(() => {});
+  };
+
+  const abrirPreparar = (para: 'fichar' | 'auto' | null) => {
+    // Si ya esta esperando para fichar, el arranque automatico no lo pisa
+    if (prepararPara.current !== 'fichar') prepararPara.current = para;
+    setPrepararAbierto(true);
+  };
+
+  /** true = falta la ubicacion o el permiso «todo el tiempo» y el servidor los
+   *  exige: no hay que prender el GPS. Con el interruptor apagado, nunca. */
+  const faltaPreparar = async (exigirSiempre: boolean): Promise<boolean> => {
+    if (!exigirSiempre) return false;
+    const estado = await leerEstadoCelular({ fresco: true }).catch(() => null);
+    return decidirArranque(true, estado) === 'preparar';
   };
 
   /** El cartel cuando el GPS no se puede prender, con el camino para
@@ -723,7 +791,19 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
     );
   };
 
-  const doStartTracking = async () => {
+  /** sinPreparar: cerro «Preparar el celular» sin terminar; se ficha como siempre. */
+  const doStartTracking = async (sinPreparar = false) => {
+    // Lo ultimo que dijo el servidor, sin esperar a la red
+    let exigir = false;
+    try {
+      exigir = JSON.parse((await AsyncStorage.getItem(STORAGE_KEYS.gpsConfig)) || '{}')?.exigirSiempre === true;
+    } catch { /* como siempre */ }
+    if (!sinPreparar && await faltaPreparar(exigir)) {
+      // La hora de entrada no espera a los ajustes (la usan las horas y el Motor de Costos)
+      mandarInicio(selId);
+      abrirPreparar('fichar');
+      return;
+    }
     const fg = await Location.requestForegroundPermissionsAsync();
     if (fg.status !== 'granted') {
       Alert.alert(
@@ -749,7 +829,8 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
       );
       return;
     }
-    const bg = await Location.requestBackgroundPermissionsAsync().catch(() => ({ status: 'denied' as const }));
+    // Si acaba de decir «Fichar igual», no se le vuelve a abrir el ajuste
+    const bg = await (sinPreparar ? Location.getBackgroundPermissionsAsync() : Location.requestBackgroundPermissionsAsync()).catch(() => ({ status: 'denied' as const }));
     if (bg.status !== 'granted' && Platform.OS === 'android') {
       Alert.alert(
         'Ubicación en segundo plano',
@@ -766,11 +847,7 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
     void sendOnePing(routeForPing);
     // El start sobre /routes/:id/recorrido sigue mandándose si hay ruta seleccionada,
     // pero ya NO afecta el cierre/finalización del viaje (eso es solo del operador).
-    if (routeForPing != null) {
-      void patchRouteRecorrido(routeForPing, session.id, 'start')
-        .then((r) => { if (r?.queued) getPendingTotalCount().then(setPendingOffline).catch(() => {}); })
-        .catch(() => {});
-    }
+    mandarInicio(routeForPing);
     try {
       // Cada cuanto tomar un punto lo dice el servidor (con el modo nuevo, cada
       // 2 s en movimiento). Sin señal, queda lo ultimo que se supo.
@@ -785,8 +862,10 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
     // Lo prendio el chofer: deja de contar como prendido solo, y si habia
     // fichado salida antes en el dia, vuelve a estar en jornada
     await AsyncStorage.multiRemove([STORAGE_KEYS.gpsAutoIniciado, STORAGE_KEYS.gpsSalidaFichada]).catch(() => {});
+    await AsyncStorage.setItem(CLAVE_FICHADO, marcaFichado()).catch(() => {});
     setTracking(true);
-    void pedirSacarDelAhorroDeBateria();
+    // Con «Preparar el celular» abierta, la bateria se pide ahi
+    if (!prepararAbierto) void pedirSacarDelAhorroDeBateria();
   };
 
   /** DESTRABAR: suelta el GPS y las colas, manda lo pendiente, recarga el
@@ -839,7 +918,7 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
 
   /** Prende el GPS de fondo (o lo reinicia si cambio el intervalo). Lo usan
    *  «Fichar entrada» y la apertura de la app. Tira error si no arranca. */
-  const arrancarGpsDeFondo = async (cfg: { intervaloMs: number; distanciaM: number }) => {
+  const arrancarGpsDeFondo = async (cfg: ConfigGps) => {
     const opciones = `${cfg.intervaloMs}/${cfg.distanciaM}`;
     let started = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
     if (started) {
@@ -864,6 +943,76 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
       });
       await AsyncStorage.setItem(STORAGE_KEYS.gpsOpcionesActivas, opciones).catch(() => {});
     }
+    void ajustarLatido(cfg);
+  };
+
+  /** Orden de reiniciar el GPS (socket o config): lo apaga y lo prende, una sola
+   *  vez por orden. Si no estaba prendido, lo ve asegurarGpsAlAbrir.
+   *  Con la app guardada NO se toca: Android no deja volver a prenderlo desde el
+   *  fondo y quedaria apagado del todo. La orden se aplica al abrir la app. */
+  const reiniciandoRef = useRef(false);
+  const aplicarReinicio = async (cfg?: ConfigGps) => {
+    if (reiniciandoRef.current || destrabandoRef.current) return;
+    reiniciandoRef.current = true;
+    try {
+      const ultima = await AsyncStorage.getItem(CLAVE_REINICIO_APLICADO);
+      let orden = cfg?.reiniciarGps ?? null;
+      if (ordenMasNueva(reinicioPendiente.current, orden)) orden = reinicioPendiente.current;
+      if (!orden || !ordenMasNueva(orden, ultima)) return;
+      if (AppState.currentState !== 'active') return;
+      if (!(await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK))) {
+        if (!cfg) void asegurarGpsRef.current(routes);     // con cfg ya viene de ahi
+        return;
+      }
+      const c = cfg ?? await cargarConfigGps(session.id, deviceIdRef.current || '');
+      await AsyncStorage.setItem(CLAVE_REINICIO_APLICADO, orden);
+      // Pudo guardar el celular mientras se consultaba la config
+      if ((AppState.currentState as string) !== 'active') {
+        await AsyncStorage.removeItem(CLAVE_REINICIO_APLICADO);
+        return;
+      }
+      if (await yaFichoSalidaHoy()) return;     // se esta yendo: no se vuelve a prender
+      await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
+      await arrancarGpsDeFondo(c);
+    } catch {
+      // Si no volvio a prender, lo repara asegurarGpsAlAbrir
+    } finally {
+      reiniciandoRef.current = false;
+    }
+  };
+  aplicarReinicioRef.current = aplicarReinicio;
+
+  /** El GPS figura prendido, pero hace rato que no entrega y el camion esta en otro
+   *  lado: Android mato el servicio. Se apaga y se prende (como mucho cada 10 min).
+   *  Solo si el servidor lo prende para este chofer (gps_config.reparar): toca un GPS
+   *  que figura andando, asi que se prueba primero en pocos celulares. */
+  const ultimoRearme = useRef(0);
+  const ultimaMirada = useRef(0);
+  const revivirSiEstaMudo = async (cfg: ConfigGps) => {
+    if (!cfg.lotes || !cfg.reparar) return;     // sin el modo lotes no se anota la ultima entrega
+    const u = { ...ultimaEntregaGps() };
+    const s = { sinPuntosMs: Date.now() - u.cuando, desdeUltimoReinicioMs: Date.now() - ultimoRearme.current };
+    if (AppState.currentState !== 'active' || !gpsMudo({ ...s, lejosM: null })) return;
+    // Parado tampoco llegan puntos: no se pide la posicion mas de una vez por minuto
+    if (Date.now() - ultimaMirada.current < 60000) return;
+    ultimaMirada.current = Date.now();
+    if (!(await Location.hasServicesEnabledAsync().catch(() => false))) return;
+    if (u.lugar) {
+      // Tope de 8 s: adentro de un galpon puede no contestar nunca
+      const pos = await Promise.race([
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null),
+        new Promise<null>((ok) => setTimeout(() => ok(null), 8000)),
+      ]);
+      if (!pos || (pos.coords.accuracy ?? 0) > 100) return;
+      if (!gpsMudo({ ...s, lejosM: metrosEntre(u.lugar, { lat: pos.coords.latitude, lng: pos.coords.longitude }) })) return;
+    }
+    // Mientras se miraba: pudo volver solo, guardar el celular o fichar salida
+    if (ultimaEntregaGps().cuando !== u.cuando) return;
+    if (reiniciandoRef.current || destrabandoRef.current || await yaFichoSalidaHoy()) return;
+    if ((AppState.currentState as string) !== 'active') return;
+    ultimoRearme.current = Date.now();
+    await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(() => {});
+    await arrancarGpsDeFondo(cfg);
   };
 
   /** Al abrir la app (o volver a ella): si el chofer tiene un viaje de hoy sin
@@ -873,13 +1022,18 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
    *  - Si hoy ficho salida, no se vuelve a prender solo.
    *  - Si ya no queda ningun viaje abierto, el GPS que se prendio solo se
    *    apaga solo (antes los celulares seguian mandando horas despues).
-   *  Se prende desde el servidor (gps_config.autoInicio), sin publicar la app. */
+   *  Se prende desde el servidor (gps_config.autoInicio), sin publicar la app.
+   *  Tambien REPARA: si el chofer ficho entrada y el GPS se apago, lo vuelve a
+   *  prender en silencio. Pasa por aca al abrir, al volver a la app y al marcar
+   *  una parada; como mucho un intento cada 30 s. */
   const autoEnCurso = useRef(false);
+  const ultimoIntento = useRef(0);
   const asegurarGpsAlAbrir = async (lista: Route[]) => {
     if (autoEnCurso.current) return;
     autoEnCurso.current = true;
     try {
       const cfg = await cargarConfigGps(session.id, deviceIdRef.current || '');
+      setTelefonoOficina(cfg.telefonoOficina);
       // Orden de destrabar de la oficina que no llego por el socket: se aplica
       // al terminar esto (destrabar vuelve a pasar por aca y no se repite)
       const orden = await ordenPendiente(cfg.destrabar);
@@ -895,12 +1049,31 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
         autoInicio: cfg.autoInicio, hayViajeAbierto: !!abierta, corriendo, prendidoSolo, salidaFichadaHoy,
       });
       if (que === 'apagar') {
+        await apagarLatido();
         await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(() => {});
         await setActiveRouteId(null);
         await AsyncStorage.removeItem(STORAGE_KEYS.gpsAutoIniciado).catch(() => {});
         return;
       }
-      if (que !== 'prender' || !abierta) return;
+      if (corriendo) {
+        void ajustarLatido(cfg);
+        if (!orden) await aplicarReinicio(cfg);
+        if (!orden && abierta && !salidaFichadaHoy) await revivirSiEstaMudo(cfg);
+        return;
+      }
+      const fichadoHoy = (await AsyncStorage.getItem(CLAVE_FICHADO).catch(() => null)) === marcaFichado();
+      const reparar = hayQueReparar({ corriendo, fichadoHoy, salidaFichadaHoy, hayViajeAbierto: !!abierta });
+      if ((que !== 'prender' && !reparar) || !abierta) return;
+      if (Date.now() - ultimoIntento.current < 30000) return;
+      if (cfg.exigirSiempre) {
+        // Esta fichando: de prender el GPS se ocupa «Fichar entrada»
+        if (fichandoRef.current || prepararPara.current === 'fichar') return;
+        if (await faltaPreparar(true)) {
+          // Si la cerro sin terminar, no se la vuelve a abrir por 10 minutos y el
+          // GPS se prende como siempre: con «mientras se usa» algo se ve
+          if (Date.now() - prepararCerrado.current > 10 * 60 * 1000) { abrirPreparar('auto'); return; }
+        }
+      }
       // Permiso: se pide solo si nunca se pidio; si lo nego, no se insiste
       // (eso lo resuelve «Fichar entrada», que explica que hacer)
       const perm = await Location.getForegroundPermissionsAsync();
@@ -911,9 +1084,14 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
       if (!permiso) return;
       if (!(await Location.hasServicesEnabledAsync().catch(() => false))) return;
       const rid = selected && !isConcluded(selected) ? selected.id : abierta.id;
+      // Pudo fichar salida mientras se consultaba la config
+      if (await yaFichoSalidaHoy()) return;
       await setActiveRouteId(rid);
+      // Con la app guardada Android no lo deja prender: ese intento no cuenta
+      if (AppState.currentState === 'active') ultimoIntento.current = Date.now();
       await arrancarGpsDeFondo(cfg);
-      await AsyncStorage.setItem(STORAGE_KEYS.gpsAutoIniciado, '1').catch(() => {});
+      if (reparar) setTracking(true);
+      else await AsyncStorage.setItem(STORAGE_KEYS.gpsAutoIniciado, '1').catch(() => {});
       void sendOnePing(rid);
     } catch {
       // Si no arranca, queda «Fichar entrada» como siempre
@@ -946,11 +1124,7 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
         },
         {
           text: 'Abrir ajuste',
-          onPress: () => {
-            AsyncStorage.setItem(STORAGE_KEYS.bateriaPedida, JSON.stringify({ cuando: Date.now(), abrio: true })).catch(() => {});
-            Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS')
-              .catch(() => Linking.openSettings().catch(() => {}));
-          },
+          onPress: abrirAjusteBateria,
         },
       ]
     );
@@ -1099,12 +1273,17 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
   };
 
   const stopTracking = async () => {
+    // Termino la jornada: hoy el GPS ya no se prende solo. Se anota ANTES de apagarlo:
+    // con señal lenta lo de abajo tarda, y la reparacion lo volveria a prender.
+    await AsyncStorage.setItem(STORAGE_KEYS.gpsSalidaFichada, hoyLocal()).catch(() => {});
+    await AsyncStorage.multiRemove([STORAGE_KEYS.gpsAutoIniciado, CLAVE_FICHADO]).catch(() => {});
     await offerCloseAtBase();
     if (selId != null) {
       // Notificación al backend (no cierra el viaje, solo registra el evento).
       // No se espera: si no hay señal, patchRouteRecorrido lo deja en la cola.
       void patchRouteRecorrido(selId, session.id, 'end').catch(() => {});
     }
+    await apagarLatido();
     try {
       const started = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
       if (started) await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
@@ -1115,9 +1294,6 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
       await deactivateDevice(deviceIdRef.current);
     }
     await setActiveRouteId(null);
-    // Termino la jornada: hoy el GPS ya no se prende solo al abrir la app
-    await AsyncStorage.setItem(STORAGE_KEYS.gpsSalidaFichada, hoyLocal()).catch(() => {});
-    await AsyncStorage.removeItem(STORAGE_KEYS.gpsAutoIniciado).catch(() => {});
     setTracking(false);
   };
 
@@ -1254,7 +1430,7 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
           ) : null}
 
           {!tracking ? (
-            <BotonToque style={styles.ficharEntrada} onPress={startTracking}>
+            <BotonToque style={styles.ficharEntrada} onPress={() => startTracking()}>
               <Text style={styles.ficharEntradaTxt}>Fichar entrada</Text>
             </BotonToque>
           ) : (
@@ -1262,6 +1438,9 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
               <Text style={styles.ficharSalidaTxt}>Fichar salida</Text>
             </BotonToque>
           )}
+          <BotonToque style={styles.prepararLink} onPress={() => abrirPreparar(null)}>
+            <Text style={styles.prepararLinkTxt}>Preparar el celular</Text>
+          </BotonToque>
 
           {/* FINALIZAR VIAJE: siempre a la vista, no depende de ninguna parada.
               Antes el viaje solo se cerraba marcando el deposito: si el chofer
@@ -1681,7 +1860,9 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
           (async () => {
             try {
               const fullFresh = await fetchRoutesToday(session.id);
-              setRoutes(visibleRoutes(fullFresh));
+              const lista = visibleRoutes(fullFresh);
+              setRoutes(lista);
+              void asegurarGpsRef.current?.(lista);
             } catch {
               // Si la red falla, mantenemos el optimistic update
               loadRoutes({ silent: true }).catch(() => {});
@@ -1703,6 +1884,28 @@ export default function TrackScreen({ session, onLogout, navigation }: Props) {
             }));
           }
           loadRoutes({ silent: true }).catch(() => {});
+        }}
+      />
+
+      {/* Los 3 ajustes para que el GPS no se corte con el celular guardado */}
+      <PrepararCelular
+        visible={prepararAbierto}
+        paraFichar={prepararPara.current === 'fichar'}
+        telefonoOficina={telefonoOficina}
+        onCerrar={() => {
+          const para = prepararPara.current;
+          prepararPara.current = null;
+          prepararCerrado.current = Date.now();
+          setPrepararAbierto(false);
+          // Cerrarla sin terminar no deja al chofer sin fichar ni sin GPS
+          if (para === 'fichar') startTracking(true);
+          else if (para === 'auto') void asegurarGpsRef.current(routes);
+        }}
+        onListo={() => {
+          const para = prepararPara.current;
+          prepararPara.current = null;
+          if (para === 'fichar') startTracking();
+          else void asegurarGpsRef.current(routes);
         }}
       />
 
@@ -2016,6 +2219,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     ...shadow.md,
   },
+  prepararLink: { alignSelf: 'center', marginTop: spacing.xs, paddingVertical: spacing.sm, paddingHorizontal: spacing.lg },
+  prepararLinkTxt: { fontSize: font.md, fontWeight: font.bold, color: colors.primary, textDecorationLine: 'underline' },
   ficharSalidaTxt: { fontWeight: font.black, color: colors.textInverse, fontSize: font['2xl'] + 2, letterSpacing: 0.5 },
 
   // ── Rutas del viaje y cierre ─────────────────────────────────────

@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type * as Location from 'expo-location';
 import { STORAGE_KEYS } from './config';
+import type { EstadoCelularApp } from './saludGps';
 
 // ─── Modo lotes: TODOS los puntos, con la hora del GPS ──────────────────────
 // Antes, de cada lote que entrega el sistema se mandaba solo el ultimo punto y
@@ -46,6 +47,27 @@ async function writeLoteQueue(queue: PuntoLote[]): Promise<void> {
   await AsyncStorage.setItem(STORAGE_KEYS.gpsLoteQueue, JSON.stringify(trimmed));
 }
 
+/** Tras un fallo leyendo el estado, no se vuelve a probar por 20 s. */
+let _estadoNoAntesDe = 0;
+
+/** El estado del celular para acompañar al lote. Nunca frena el envio: casi
+ *  siempre esta en memoria, y si no sale en medio segundo el lote va sin el. */
+async function estadoParaLote(): Promise<EstadoCelularApp | undefined> {
+  if (Date.now() < _estadoNoAntesDe) return undefined;
+  let tope: ReturnType<typeof setTimeout> | undefined;
+  let estado: EstadoCelularApp | undefined;
+  try {
+    estado = await Promise.race([
+      import('./saludGps').then((s) => s.leerEstadoCelular()),
+      new Promise<undefined>((ok) => { tope = setTimeout(() => ok(undefined), 500); }),
+    ]);
+  } catch { /* el lote sale sin estado */ } finally {
+    clearTimeout(tope);
+  }
+  if (!estado) _estadoNoAntesDe = Date.now() + 20000;
+  return estado;
+}
+
 /** Manda un pedaso de puntos (todos de la misma ruta). 'ok' | 'descartar' | 'reintentar' */
 async function sendLote(
   apiBase: string,
@@ -54,6 +76,7 @@ async function sendLote(
   puntos: PuntoLote[],
 ): Promise<'ok' | 'descartar' | 'reintentar'> {
   const url = `${apiBase.replace(/\/$/, '')}/api/v1/tracking/lote`;
+  const estado = await estadoParaLote();
   const controller = new AbortController();
   const tid = setTimeout(() => controller.abort(), 10000);
   try {
@@ -67,6 +90,7 @@ async function sendLote(
         // la suya y corrige los puntos si el reloj esta desfasado
         enviadoEn: new Date().toISOString(),
         points: puntos.map((p) => ({ lat: p.lat, lng: p.lng, acc: p.acc, spd: p.spd, hdg: p.hdg, t: p.t })),
+        estado,
       }),
       signal: controller.signal,
     });
@@ -148,6 +172,11 @@ async function guardar(ya = false): Promise<void> {
   _guardadaVacia = false;
 }
 
+/** Lo ultimo que entrego el GPS (en memoria, solo en modo lotes). Hasta el primer punto, la hora en que
+ *  se cargo la app y sin lugar. Con esto se nota si Android mato el servicio. */
+const _ultimaEntrega: { cuando: number; lugar: { lat: number; lng: number } | null } = { cuando: Date.now(), lugar: null };
+export function ultimaEntregaGps(): Readonly<typeof _ultimaEntrega> { return _ultimaEntrega; }
+
 /** Suma los puntos nuevos y, si no hay otro envio en curso, manda la cola.
  *  Devuelve true si hubo red. */
 export async function enviarEnLotes(
@@ -155,6 +184,11 @@ export async function enviarEnLotes(
   quien: { deviceId: string; deviceLabel: string; driverId: string },
   nuevos: PuntoLote[],
 ): Promise<boolean> {
+  if (nuevos.length) {
+    const u = nuevos[nuevos.length - 1];
+    _ultimaEntrega.cuando = Date.now();
+    _ultimaEntrega.lugar = { lat: u.lat, lng: u.lng };
+  }
   const c = await colaEnMemoria();
   if (nuevos.length) { c.push(...nuevos); _cambios = true; }
   // Con un envio en curso no se poda: correria las posiciones que esta mandando

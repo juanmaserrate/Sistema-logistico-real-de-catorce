@@ -476,9 +476,22 @@ export interface ConfigGps {
   lotes: boolean; intervaloMs: number; distanciaM: number; autoInicio: boolean;
   /** Hora (ISO) en que la oficina pidio destrabar esta app, o null. */
   destrabar?: string | null;
+  /** Mandar un «estoy vivo» por minuto aunque el camion no se mueva (latido.ts). */
+  latido: boolean;
+  latidoCadaMs: number;
+  /** No prender el GPS sin el permiso «todo el tiempo» y la ubicacion prendida. */
+  exigirSiempre: boolean;
+  /** Con la app abierta, reiniciar el GPS que figura prendido pero no entrega puntos. */
+  reparar: boolean;
+  telefonoOficina: string | null;
+  /** Hora (ISO) de la ultima orden de reiniciar el GPS, o null. */
+  reiniciarGps: string | null;
 }
 export async function cargarConfigGps(driverId: string, deviceId: string): Promise<ConfigGps> {
-  const porDefecto: ConfigGps = { lotes: false, intervaloMs: 5000, distanciaM: 15, autoInicio: false };
+  const porDefecto: ConfigGps = {
+    lotes: false, intervaloMs: 5000, distanciaM: 15, autoInicio: false,
+    latido: false, latidoCadaMs: 60000, exigirSiempre: false, reparar: false, telefonoOficina: null, reiniciarGps: null,
+  };
   try {
     const q = `?driverId=${encodeURIComponent(driverId)}&deviceId=${encodeURIComponent(deviceId)}`;
     const res = await fetchWithTimeout(apiUrl(`/api/v1/tracking/config${q}`), { timeout: 4000 });
@@ -490,6 +503,12 @@ export async function cargarConfigGps(driverId: string, deviceId: string): Promi
       distanciaM: Math.min(100, Math.max(0, Number.isFinite(Number(d.distanciaM)) ? Number(d.distanciaM) : 15)),
       autoInicio: !!d.autoInicio,
       destrabar: typeof (d as any).destrabar === 'string' ? (d as any).destrabar : null,
+      latido: d.latido === true,
+      latidoCadaMs: Math.min(600000, Math.max(30000, Number(d.latidoCadaMs) || 60000)),
+      exigirSiempre: d.exigirSiempre === true,
+      reparar: d.reparar === true,
+      telefonoOficina: (d.telefonoOficina != null && String(d.telefonoOficina).trim()) || null,
+      reiniciarGps: typeof d.reiniciarGps === 'string' ? d.reiniciarGps : null,
     };
     await AsyncStorage.setItem(STORAGE_KEYS.gpsConfig, JSON.stringify(cfg));
     return cfg;
